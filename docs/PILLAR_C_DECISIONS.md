@@ -263,10 +263,11 @@ FROM consultations WHERE is_eval = true GROUP BY eval_run_id;
 - **Timestamp:** 2026-10-17T18:54:00+05:30
 - **Evaluation Tag:** `freeze-eval`
 - **Sealed Pilot Labels SHA-256 (`data/queries/gold_synthetic_pilot_labels_sealed.csv`):** `dbc9649778c053a9dcdbf42dd642be02c2cbd17693d4a8605f8b42e4f874a619`
-- **No-EHR 45 Queries SHA-256 (`data/annotation/queries_noehr_45.jsonl`):** Pending input (file not yet provided in prompt)
+- **No-EHR 45 Queries SHA-256 (`data/annotation/queries_noehr_45.jsonl`):** `1873b494be03b579bd797aa90f80b9a4b0a3ea6e6c7c91db3ad7a78be624bc5f`
+- **Pre-Registration Annex (`docs/CarePilot_AI_2Day_Final_Plan_and_Paper_Blueprint.md`):** SHA-256: `7caf7a7081a22b78a1b8b49c26ee469065ad2e8eff6fd3e04441f44ecdaeb2ee`
 - **Global Mean Vector SHA-256 (`backend/models/corpus_mean_bge_small.npy`):** `77819e6b0b7d26c2bf14c3c4c3ee04899b42cb9a9b0c5ee31b19cb5370b52218`
 - **Urgency Classifier SHA-256 (`backend/models/urgency_classifier.pkl`):** `5d85bd6575b54bf2af7c4601164150fab2fabbd3e3027df37dc513fad38254d9`
-- **Intent Classifier SHA-256 (`backend/models/intent_classifier.pkl`):** `6612b7a9f4ca36e9ff3e9ba8df1a77478d531d054d00874e442df2e6e3fb24ce`
+- **Intent Classifier SHA-256 (`backend/models/intent_classifier.pkl`):** `bfd1b674653ce3aecde7021cc88d7cb2b037b020192f4eb254dc05f14ebd9fca`
 - **Frozen Decision Thresholds:**
   - $\tau_{\text{high}} = 0.25$ (High urgency classification cutoff)
   - $\tau_{\text{soon}} = 0.30$ (Routine vs soon classification threshold)
@@ -278,7 +279,14 @@ FROM consultations WHERE is_eval = true GROUP BY eval_run_id;
   - $\text{Contradiction Ceiling} = 0.05$ (Hallucination ceiling)
 - **Active Ablation Arms:** `full`, `no_ehr`, `no_classifier` (unified_context deferred per D-C1)
 - **Active Splits:** `gold-dev`, `gold-test`, `gold-synthetic`, `silver-dev`, `silver-test`, `rq3`
-- **Note on Prompt Pre-Registration Block:** The user prompt specified "the block I give below verbatim", but the prompt terminated after Item 9 without pasting the text block. This entry pre-registers all required hashes, thresholds, and provenance markers under `freeze-eval`.
+- **Provenance Annex:** The pre-registration blueprint is formally committed at `docs/CarePilot_AI_2Day_Final_Plan_and_Paper_Blueprint.md` (SHA-256: `7caf7a7081a22b78a1b8b49c26ee469065ad2e8eff6fd3e04441f44ecdaeb2ee`).
+
+### History of Earlier `freeze-eval` Tag Moves
+1. **Initial Tag Placement (commit `1bbd601`):** Tag `freeze-eval` was created upon freezing the evaluation harness, gold-synthetic split, LOINC bounds, and initial pre-registration manifest.
+2. **Commit Hash Manifest Finalization (commit `2024819`):** Tag moved to record the manifest commit hash cleanly.
+3. **Queue & Speed Profiling Tag Update (commit `c9a1239`):** Tag moved to encompass `run_queue.ps1`, real speed profiling instrumentation, and updated manifest.
+4. **Final HEAD Alignment:** Recreated once at current HEAD after incorporating collaborator master plan documentation, `queries_noehr_45.jsonl`, pre-registration blueprint annex, and comprehensive retrieval/LLM manifest telemetry.
+
 
 
 

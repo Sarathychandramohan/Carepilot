@@ -1,7 +1,7 @@
 {
-  "manifest_version": "1.0.0",
+  "manifest_version": "1.1.0",
   "evaluation_tag": "freeze-eval",
-  "git_commit": "c7ec68d7e0fcb1028e7eca88f37d2de5ff62e65c",
+  "git_commit": "709012a29c3e182a87ccd99ad510dd1ca7e35a10",
   "python_version": "3.13.1 (tags/v3.13.1:0671451, Dec  3 2024, 19:06:28) [MSC v.1942 64 bit (AMD64)]",
   "package_versions": {
     "torch": "2.14.0",
@@ -18,6 +18,46 @@
     "chromadb": "1.5.9",
     "psycopg2": "not_installed",
     "asyncpg": "not_installed"
+  },
+  "models": {
+    "embedding_model_id": "BAAI/bge-small-en-v1.5",
+    "nli_model_id": "cross-encoder/nli-deberta-v3-small",
+    "llm_model": {
+      "name": "qwen3:8b",
+      "ollama_model_id": "500a1f067a9f",
+      "ollama_blob_digest": "sha256:a3de86cd1c132c822487ededd47a324c50491393e6565cd14bafa40d0b8e686f",
+      "observed_processor_split": "61%/39% CPU/GPU",
+      "generation_settings": {
+        "temperature": 0.1,
+        "retry_temperature": 0.0,
+        "seed": 42,
+        "think": false,
+        "num_ctx": 40960,
+        "num_predict": 512,
+        "stop": [
+          "\n\n\n"
+        ]
+      }
+    }
+  },
+  "retrieval_assets": {
+    "kb_snapshot_v5": {
+      "file": "data/manifests/kb_snapshot_v5.json",
+      "sha256": "04227833c5699492261d04a15ac2c5de652f7914a992caf29d2223a92bb31683",
+      "total_documents": 1045,
+      "total_chunks": 9327
+    },
+    "bm25_index": {
+      "file": "rag_knowledge/bm25_index_v5.pkl",
+      "sha256": "1e6c4569754f565e6128a0969d0f19a2b87c5156fe28f457299d08c21053e333",
+      "total_chunks": 10074
+    },
+    "chroma_collection": {
+      "collection_name": "carepilot_kb_v5",
+      "total_chunks": 10074,
+      "sqlite_file": "rag_knowledge/chroma_db/chroma.sqlite3",
+      "sqlite_sha256": "0f4a247fb2f2416ac070acb93c2f75eaea8570d7f3ff67a3af51922c82f6fe74"
+    }
   },
   "constants": {
     "kb_snapshot_id": "v5",
@@ -54,14 +94,19 @@
   },
   "files_sha256": {
     "data/queries/gold_synthetic_pilot_labels_sealed.csv": "dbc9649778c053a9dcdbf42dd642be02c2cbd17693d4a8605f8b42e4f874a619",
-    "data/annotation/queries_noehr_45.jsonl": "MISSING_PENDING_INPUT",
+    "data/annotation/queries_noehr_45.jsonl": "1873b494be03b579bd797aa90f80b9a4b0a3ea6e6c7c91db3ad7a78be624bc5f",
+    "docs/CarePilot_AI_2Day_Final_Plan_and_Paper_Blueprint.md": "7caf7a7081a22b78a1b8b49c26ee469065ad2e8eff6fd3e04441f44ecdaeb2ee",
+    "data/manifests/kb_snapshot_v5.json": "04227833c5699492261d04a15ac2c5de652f7914a992caf29d2223a92bb31683",
+    "rag_knowledge/bm25_index_v5.pkl": "1e6c4569754f565e6128a0969d0f19a2b87c5156fe28f457299d08c21053e333",
+    "rag_knowledge/chroma_db/chroma.sqlite3": "0f4a247fb2f2416ac070acb93c2f75eaea8570d7f3ff67a3af51922c82f6fe74",
     "data/queries/silver.jsonl": "5f9d38bcdb11e545474e6cf895fab1afdd0594358366240d702a8e0ee87d944e",
     "data/annotation/context_packs.jsonl": "5fd73023b73fa7faee69d587b115bde7042bdbf86844bd97b717dc3df8a35d2d",
-    "data/annotation/context_packs_new_45_v2.jsonl": "5d7d9a4d6346f55988ff1f3dee958f85cf60f03097f9e112fc18ee9ba6676fd9",
+    "data/annotation/context_packs_new_45_v2.jsonl": "c5d6ce4ff5430ec8fa93cb4f06e6f8c9e0e454492d50aaa61601a9980d657dce",
     "data/annotation/gold_synthetic_pilot.jsonl": "f75369b732d524ddaf1b5a9b518dc6a9cac12843c58492a3e8b385a6c71eacda",
     "backend/models/intent_classifier.pkl": "bfd1b674653ce3aecde7021cc88d7cb2b037b020192f4eb254dc05f14ebd9fca",
     "backend/models/urgency_classifier.pkl": "5d85bd6575b54bf2af7c4601164150fab2fabbd3e3027df37dc513fad38254d9",
     "backend/models/corpus_mean_bge_small.npy": "77819e6b0b7d26c2bf14c3c4c3ee04899b42cb9a9b0c5ee31b19cb5370b52218",
+    "backend/app/core/llm.py": "5e7a40af0d6cdced3a8310a75cfe6bae59eee2880790212ede6024088679a507",
     "backend/app/pipeline/redflag.py": "7e3014fc39fd3a4fba8b76e354d2e046195c50e355ea6e8499425127f6020a54",
     "backend/app/pipeline/orchestrator.py": "fd2dd6d82be9c127d2ad587ec6f7fef0ef568ee3b76e68bd848a82582e1d12f4",
     "backend/app/pipeline/generate.py": "dd4e9c1ec7a94e34a7afd3bd427c8a588f75326381f173fe176da9c7300dc972",

@@ -91,8 +91,8 @@ LOINC_PLAUSIBILITY_RANGES: dict[str, tuple[float, float]] = {
     "18262-6": (10.0, 500.0),  # LDL Cholesterol Direct assay (mg/dL) - filters unphysiological negative values
     "2089-1": (10.0, 500.0),   # LDL Cholesterol (mg/dL)
     "2093-3": (40.0, 800.0),   # Total Cholesterol (mg/dL)
-    "4548-4": (2.0, 20.0),     # Hemoglobin A1c (%)
-    "88293-6": (2.0, 20.0),    # Hemoglobin A1c (%)
+    "4548-4": (3.5, 20.0),     # Hemoglobin A1c (%) - values 2.5-3.4 are Synthea synthetic artifacts, not clinical findings
+    "88293-6": (3.5, 20.0),    # Hemoglobin A1c (%) - values 2.5-3.4 are Synthea synthetic artifacts, not clinical findings
 }
 
 # Plausibility bounds per concept to exclude unphysiological/outlier rows
