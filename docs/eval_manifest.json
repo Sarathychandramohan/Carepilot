@@ -1,7 +1,7 @@
 {
   "manifest_version": "1.1.0",
   "evaluation_tag": "freeze-eval",
-  "git_commit": "709012a29c3e182a87ccd99ad510dd1ca7e35a10",
+  "git_commit": "00ac6f00744d512ca67ee5b6d625a18eb91b1d00",
   "python_version": "3.13.1 (tags/v3.13.1:0671451, Dec  3 2024, 19:06:28) [MSC v.1942 64 bit (AMD64)]",
   "package_versions": {
     "torch": "2.14.0",
