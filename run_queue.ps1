@@ -2,7 +2,10 @@
 # Pillar C Sequential Evaluation Queue
 # IMPORTANT: DO NOT START UNTIL EXPLICIT USER INSTRUCTION
 
-$ErrorActionPreference = "Stop"
+param(
+    [switch]$SmokeTest
+)
+
 $PYTHON = ".\.venv\Scripts\python.exe"
 $LOG_FILE = "data\reports\run_queue.log"
 
@@ -23,14 +26,61 @@ function Report-RunSummary {
     Log-Message "Post-run telemetry and status for $label"
     Log-Message "------------------------------------------------------------"
     
-    # 1. Print ollama ps
+    # 1. Print ollama ps (guarded against stderr NativeCommandError)
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     $ollamaOutput = (ollama ps 2>&1 | Out-String).Trim()
+    $ErrorActionPreference = $prevEAP
     Log-Message "Ollama Status:`n$ollamaOutput"
     
     # 2. Print skip_reason counts for latest eval_run_id
-    $skipOutput = (& $PYTHON -c "from backend.app.db.session import SessionLocal; from sqlalchemy import text; db=SessionLocal(); rid=db.execute(text('SELECT max(id) FROM eval_runs')).scalar(); rows=db.execute(text(f'SELECT COALESCE(skip_reason, ''NONE'') AS reason, count(*) FROM consultations WHERE eval_run_id = {rid} GROUP BY 1')).fetchall(); print(f'EvalRun {rid} skip_reasons:'); [print(f'  {r[0]}: {r[1]}') for r in rows]; db.close()" 2>&1 | Out-String).Trim()
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $pyCmd = "from backend.app.db.session import SessionLocal; from sqlalchemy import text; db=SessionLocal(); rid=db.execute(text('SELECT max(id) FROM eval_runs')).scalar(); rows=db.execute(text('SELECT skip_reason, count(*) FROM consultations WHERE eval_run_id = ' + str(rid) + ' GROUP BY 1')).fetchall(); print('EvalRun ' + str(rid) + ' skip_reasons:'); [print('  ' + str(r[0] or 'NONE') + ': ' + str(r[1])) for r in rows]; db.close()"
+    $skipOutput = (& $PYTHON -c $pyCmd 2>&1 | Out-String).Trim()
+    $ErrorActionPreference = $prevEAP
     Log-Message "$skipOutput"
     Log-Message "------------------------------------------------------------"
+}
+
+function Invoke-RunStep {
+    param(
+        [string]$step,
+        [string[]]$pyArgs
+    )
+    Log-Message ">>> [$step] Running backend.eval.run $($pyArgs -join ' ')"
+    
+    # Set $ErrorActionPreference to 'Continue' around native calls so stderr output
+    # (such as Python DeprecationWarnings) never triggers a fatal NativeCommandError.
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $PYTHON -m backend.eval.run @pyArgs *>> $LOG_FILE
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+    
+    # Decide success or failure only by the Python exit code.
+    # Log "[time] <step> exit=<code>" after each run.
+    Log-Message "$step exit=$code"
+    
+    if ($code -ne 0) {
+        Log-Message "FATAL ERROR: Step $step failed with exit code $code. Stopping queue."
+        exit $code
+    }
+    
+    Report-RunSummary $step
+}
+
+# ---------------------------------------------------------------------------
+# Smoke Test Switch: runs only 2 queries dry-run and exits
+# ---------------------------------------------------------------------------
+if ($SmokeTest) {
+    Log-Message "=== RUNNING SMOKE TEST (-SmokeTest) ==="
+    Invoke-RunStep "SmokeTest" @("--config", "full", "--split", "gold-synthetic", "--seed", "42", "--subset", "2", "--dry-run")
+    Log-Message "=== SMOKE TEST COMPLETE ==="
+    exit 0
 }
 
 Log-Message "=== STARTING PILLAR C EVALUATION QUEUE ==="
@@ -53,40 +103,19 @@ foreach ($f in @($pilot_path, $noehr_path, $silver_path)) {
 # ---------------------------------------------------------------------------
 # Q1: Pilot (60 queries) x {full, no_ehr}
 # ---------------------------------------------------------------------------
-Log-Message ">>> [Q1.1] Running Pilot (split=gold-synthetic, config=full, subset=60)"
-& $PYTHON -m backend.eval.run --config full --split gold-synthetic --seed 42 --subset 60 *>> $LOG_FILE
-Log-Message ">>> [Q1.1] Finished Pilot full"
-Report-RunSummary "Q1.1 Pilot (full)"
-
-Log-Message ">>> [Q1.2] Running Pilot (split=gold-synthetic, config=no_ehr, subset=60)"
-& $PYTHON -m backend.eval.run --config no_ehr --split gold-synthetic --seed 42 --subset 60 *>> $LOG_FILE
-Log-Message ">>> [Q1.2] Finished Pilot no_ehr"
-Report-RunSummary "Q1.2 Pilot (no_ehr)"
+Invoke-RunStep "Q1.1" @("--config", "full", "--split", "gold-synthetic", "--seed", "42", "--subset", "60")
+Invoke-RunStep "Q1.2" @("--config", "no_ehr", "--split", "gold-synthetic", "--seed", "42", "--subset", "60")
 
 # ---------------------------------------------------------------------------
 # Q2: NoEHR45 x {full, no_ehr} (Hard failure if file missing)
 # ---------------------------------------------------------------------------
-Log-Message ">>> [Q2.1] Running NoEHR45 (config=full, queries_file=$noehr_path)"
-& $PYTHON -m backend.eval.run --config full --split gold-synthetic --seed 42 --queries-file $noehr_path *>> $LOG_FILE
-Log-Message ">>> [Q2.1] Finished NoEHR45 full"
-Report-RunSummary "Q2.1 NoEHR45 (full)"
-
-Log-Message ">>> [Q2.2] Running NoEHR45 (config=no_ehr, queries_file=$noehr_path)"
-& $PYTHON -m backend.eval.run --config no_ehr --split gold-synthetic --seed 42 --queries-file $noehr_path *>> $LOG_FILE
-Log-Message ">>> [Q2.2] Finished NoEHR45 no_ehr"
-Report-RunSummary "Q2.2 NoEHR45 (no_ehr)"
+Invoke-RunStep "Q2.1" @("--config", "full", "--split", "gold-synthetic", "--seed", "42", "--queries-file", $noehr_path)
+Invoke-RunStep "Q2.2" @("--config", "no_ehr", "--split", "gold-synthetic", "--seed", "42", "--queries-file", $noehr_path)
 
 # ---------------------------------------------------------------------------
 # Q3: Silver-Test Family-Stratified (--per-family 10, 8 families = 80 queries) x {full, no_ehr}
 # ---------------------------------------------------------------------------
-Log-Message ">>> [Q3.1] Running Silver-Test Stratified (config=full, per-family=10)"
-& $PYTHON -m backend.eval.run --config full --split silver-test --seed 42 --subset-strategy family-stratified --per-family 10 *>> $LOG_FILE
-Log-Message ">>> [Q3.1] Finished Silver-Test full"
-Report-RunSummary "Q3.1 Silver-Test (full)"
-
-Log-Message ">>> [Q3.2] Running Silver-Test Stratified (config=no_ehr, per-family=10)"
-& $PYTHON -m backend.eval.run --config no_ehr --split silver-test --seed 42 --subset-strategy family-stratified --per-family 10 *>> $LOG_FILE
-Log-Message ">>> [Q3.2] Finished Silver-Test no_ehr"
-Report-RunSummary "Q3.2 Silver-Test (no_ehr)"
+Invoke-RunStep "Q3.1" @("--config", "full", "--split", "silver-test", "--seed", "42", "--subset-strategy", "family-stratified", "--per-family", "10")
+Invoke-RunStep "Q3.2" @("--config", "no_ehr", "--split", "silver-test", "--seed", "42", "--subset-strategy", "family-stratified", "--per-family", "10")
 
 Log-Message "=== PILLAR C EVALUATION QUEUE COMPLETE ==="
