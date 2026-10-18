@@ -287,6 +287,14 @@ FROM consultations WHERE is_eval = true GROUP BY eval_run_id;
 3. **Queue & Speed Profiling Tag Update (commit `c9a1239`):** Tag moved to encompass `run_queue.ps1`, real speed profiling instrumentation, and updated manifest.
 4. **Final HEAD Alignment:** Recreated once at current HEAD after incorporating collaborator master plan documentation, `queries_noehr_45.jsonl`, pre-registration blueprint annex, and comprehensive retrieval/LLM manifest telemetry.
 
+---
 
+## Decision D-C9: Evaluation Queue Launcher Resilience Update (2026-10-18)
 
-
+- **Decision:** launcher-only change after the freeze; pipeline, data and model hashes unchanged; reason: stderr warning aborted the queue.
+- **Context:** `run_queue.ps1` previously aborted when Python wrote `DeprecationWarning` (e.g. `datetime.utcnow()` at `run.py:109`) to stderr due to PowerShell `$ErrorActionPreference = 'Stop'` converting native stderr into fatal `NativeCommandError`.
+- **Modifications:**
+  - Scoped `$ErrorActionPreference = 'Continue'` around native evaluation calls and guarded telemetry commands (`ollama ps`, status reporting).
+  - Queue progression and error handling now strictly evaluate Python process exit codes (`$LASTEXITCODE`). Non-zero exit codes halt execution and log clear fatal error records.
+  - Added `-SmokeTest` switch to `run_queue.ps1` for lightweight end-to-end dry-run validation (`--subset 2 --dry-run`).
+  - Pipeline logic, evaluation code, dataset files, and model artifacts were left entirely untouched and their SHA-256 hashes remain identical.
