@@ -622,7 +622,7 @@ def main():
         )
     elif args.new_45:
         shortlist_target = OUTPUT_DIR / "patient_picker_shortlist_new_45.csv"
-        output_target = OUTPUT_DIR / "context_packs_new_45.jsonl"
+        output_target = OUTPUT_DIR / "context_packs_new_45_v2.jsonl"
         print(f"Exporting 45 new context packs from {shortlist_target}...")
         packs, excluded = export_context_packs(
             shortlist_path=shortlist_target,
