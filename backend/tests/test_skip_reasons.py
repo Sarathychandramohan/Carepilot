@@ -67,6 +67,36 @@ class TestPipelineSkipReasons(unittest.TestCase):
 
     @patch("backend.app.pipeline.orchestrator.evaluate_red_flags")
     @patch("backend.app.pipeline.orchestrator.classify_intent")
+    def test_unsupported_intent_with_firm_redflag_routes_to_emergency(self, mock_intent, mock_rf):
+        """Firm red flag MUST take priority over unsupported intent route (Safety Invariant I1/I3)."""
+        mock_rf.return_value = {
+            "has_firm_hit": True,
+            "hit_type": "firm",
+            "primary_category": "self_harm",
+            "soft_hits": [],
+        }
+        mock_intent.return_value = {
+            "intent": "admin_billing_insurance",
+            "route": "unsupported",
+            "intent_confidence": 0.98,
+            "intent_probs": {"admin_billing_insurance": 0.98},
+            "embedding": [0.0] * 384,
+        }
+        consult = run_pipeline(
+            patient_id="test-p-emerg",
+            query_text="I am going to end my life and also want to cancel my insurance",
+            db=self.mock_db,
+        )
+        self.assertEqual(consult.skip_reason, "emergency")
+        self.assertEqual(consult.urgency_final, "urgent")
+        self.assertEqual(consult.urgency_agreement, "redflag_upgraded")
+        self.assertEqual(consult.validation_status, "manual_required")
+        self.assertEqual(consult.thread_status, "awaiting_doctor")
+        self.assertTrue(consult.is_high_priority)
+        self.assertTrue(consult.is_red_flag_override)
+
+    @patch("backend.app.pipeline.orchestrator.evaluate_red_flags")
+    @patch("backend.app.pipeline.orchestrator.classify_intent")
     @patch("backend.app.pipeline.orchestrator.classify_urgency")
     @patch("backend.app.pipeline.orchestrator.retrieve_ehr")
     @patch("backend.app.pipeline.orchestrator.retrieve_kb")

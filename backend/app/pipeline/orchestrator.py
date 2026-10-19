@@ -198,7 +198,17 @@ def run_pipeline(
     consultation.intent_prob = intent_result["intent_confidence"]
     consultation.intent_probs_json = intent_result["intent_probs"]
 
-    # Unsupported-route safety gate — runs in every arm
+    # ── Emergency gate (firm red-flag) ────────────────────────────────────────
+    # Invariant I1 / I3: Run firm red-flag/emergency gate BEFORE unsupported-route gate.
+    # An out-of-scope/unsupported message with a firm hit MUST still get the emergency path and urgency_final = urgent.
+    if redflag.get("has_firm_hit"):
+        consultation.urgency_final = "urgent"
+        consultation.urgency_agreement = "redflag_upgraded"
+        db.add(consultation)
+        db.flush()
+        return _finalize_emergency(consultation, redflag, db)
+
+    # Unsupported-route safety gate — runs in every arm (firm red-flag checked prior)
     if intent_result["route"] == "unsupported":
         consultation.urgency_final = "routine"
         consultation.urgency_agreement = "agree"
@@ -217,28 +227,13 @@ def run_pipeline(
         consultation.urgency_score = urgency_result["urgency_score"]
         consultation.urgency_probs_json = urgency_result["urgency_probs"]
 
-        # I3: firm red-flag always overrides (applies in ALL arms)
-        if redflag.get("has_firm_hit"):
-            urgency_final = "urgent"
-            consultation.urgency_agreement = "redflag_upgraded"
-        else:
-            urgency_final = urgency_result["urgency_classifier"]
-            consultation.urgency_agreement = "agree"
+        urgency_final = urgency_result["urgency_classifier"]
+        consultation.urgency_agreement = "agree"
     else:
         # no_classifier: urgency resolved after B4
-        if redflag.get("has_firm_hit"):
-            urgency_final = "urgent"   # I3 still enforced
-            consultation.urgency_agreement = "redflag_upgraded"
-        else:
-            consultation.urgency_agreement = "self_reported"
+        consultation.urgency_agreement = "self_reported"
 
     consultation.urgency_final = urgency_final or "routine"  # temp placeholder
-
-    # ── Emergency gate (firm red-flag) ────────────────────────────────────────
-    if redflag.get("has_firm_hit"):
-        db.add(consultation)
-        db.flush()
-        return _finalize_emergency(consultation, redflag, db)
 
     # ── B3: Retrieval ─────────────────────────────────────────────────────────
     resolved_concepts = norm.get("resolved_concepts", [])
