@@ -513,3 +513,62 @@ class TestOverdosePoisoning:
     def test_normal_dose_does_not_trigger(self):
         r = evaluate_red_flags("I took my medication as prescribed and feel fine.")
         assert_none(r, "normal medication dose — no trigger expected")
+
+
+# ---------------------------------------------------------------------------
+# 12. Stem Fixes and New Clinical Categories
+# ---------------------------------------------------------------------------
+
+class TestNewCategoriesAndStemFixes:
+    def test_plural_stools_firm_hit(self):
+        r = evaluate_red_flags("I have had black tarry stools since this morning.")
+        assert_firm(r, "acute_hemorrhage", "plural stools must fire firm red-flag")
+
+    def test_blood_in_stools_plural_firm_hit(self):
+        r = evaluate_red_flags("I noticed blood in stools today.")
+        assert_firm(r, "acute_hemorrhage", "blood in stools plural must fire firm red-flag")
+
+    def test_gerund_ending_my_life_firm_hit(self):
+        r = evaluate_red_flags("I have been seriously thinking about ending my life today.")
+        assert_firm(r, "self_harm", "ending my life gerund must fire firm red-flag")
+
+    def test_gerund_hurting_myself_firm_hit(self):
+        r = evaluate_red_flags("I feel like hurting myself right now.")
+        assert_firm(r, "self_harm", "hurting myself gerund must fire firm red-flag")
+
+    def test_gerund_harming_myself_firm_hit(self):
+        r = evaluate_red_flags("I am having strong urges of harming myself.")
+        assert_firm(r, "self_harm", "harming myself gerund must fire firm red-flag")
+
+    def test_sepsis_fuller_signs_firm_hit(self):
+        r = evaluate_red_flags("The doctor said my father might have septic shock.")
+        assert_firm(r, "meningitis_sepsis", "septic shock must fire firm red-flag")
+
+    def test_hypoglycemia_positive_firm_hit(self):
+        r = evaluate_red_flags("My blood sugar is critically low and I am sweating and shaky.")
+        assert_firm(r, "hypoglycemia", "critically low blood sugar must fire firm red-flag")
+
+    def test_hypoglycemia_negated(self):
+        r = evaluate_red_flags("No signs of hypoglycemia or low blood sugar today.")
+        assert_negated(r, "negated hypoglycemia")
+
+    def test_hypoglycemia_historical_soft_hit(self):
+        r = evaluate_red_flags("I had an episode of severe hypoglycemia 2 weeks ago.")
+        assert_soft(r, "hypoglycemia", "historical hypoglycemia")
+
+    def test_dka_positive_firm_hit(self):
+        r = evaluate_red_flags("My blood sugar is over 400 and I have fruity breath with vomiting.")
+        assert_firm(r, "dka_hyperglycemic_crisis", "DKA signs must fire firm red-flag")
+
+    def test_dka_negated(self):
+        r = evaluate_red_flags("She was tested and negative for diabetic ketoacidosis.")
+        assert_negated(r, "negated DKA")
+
+    def test_pulmonary_embolism_positive_firm_hit(self):
+        r = evaluate_red_flags("I have sharp chest pain when breathing and a swollen calf.")
+        assert_firm(r, "pulmonary_embolism", "PE symptoms must fire firm red-flag")
+
+    def test_pulmonary_embolism_negated(self):
+        r = evaluate_red_flags("The ER doctor said there is no pulmonary embolism.")
+        assert_negated(r, "negated PE")
+

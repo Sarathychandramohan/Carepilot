@@ -2,7 +2,7 @@
 D:\\CarePilotAI\\backend\\app\\pipeline\\redflag.py
 
 Negation-Aware Red-Flag Rule Engine (S6 / P2)
-Detects acute emergency conditions across 8 clinical categories.
+Detects acute emergency conditions across 14 clinical categories.
 
 Hit Types:
 1. FIRM HIT (Current, Non-Negated):
@@ -68,7 +68,7 @@ REDFLAG_CATEGORIES: dict[str, dict[str, Any]] = {
             r"\bvomiting\s+blood\b",
             r"\bhematemesis\b",
             r"\b(coughing\s+up\s+blood|hemoptysis)\b",
-            r"\b(black\s+tarry\s+stool|melena|blood\s+in\s+stool)\b",
+            r"\b(black\s+tarry\s+stools?|melena|blood\s+in\s+stools?)\b",
         ],
     },
     "syncope_seizure": {
@@ -96,9 +96,9 @@ REDFLAG_CATEGORIES: dict[str, dict[str, Any]] = {
             # Cover base and gerund: kill/killing myself/yourself/themselves
             r"\b(kill|killing)\s+(my|your)self\b",
             r"\b(kill|killing)\s+themselves\b",
-            r"\bend\s+my\s+life\b",
+            r"\b(end|ending)\s+my\s+life\b",
             r"\b(suicide|suicidal|dark\s+thoughts)\b",
-            r"\b(hurt\s+myself|harm\s+myself|want\s+to\s+die)\b",
+            r"\b((hurt|hurting)\s+myself|(harm|harming)\s+myself|want\s+to\s+die)\b",
             r"\bno\s+reason\s+to\s+(live|keep\s+living)\b",
             r"\b(overdose|swallow(?:ing|ed|s)?\s+.{0,30}pill\s*bottle)\b",
         ],
@@ -111,6 +111,10 @@ REDFLAG_CATEGORIES: dict[str, dict[str, Any]] = {
             r"\b(severe\s+)?stiff\s+neck\b",
             # Also match "neck stiffness" phrasing
             r"\bneck\s+stiffness\b",
+            # Fuller sepsis signs
+            r"\b(sepsis|septic\s+shock)\b",
+            r"\b(fever|chills|shivering)\s+(and|with)\s+(confusion|disorientation|rapid\s+breathing|racing\s+heart|low\s+blood\s+pressure)\b",
+            r"\b(mottled\s+skin|clammy\s+skin|hypothermia)\s+(and|with)\s+fever\b",
         ],
     },
     "acute_abdomen_gi_bleed": {
@@ -147,6 +151,36 @@ REDFLAG_CATEGORIES: dict[str, dict[str, Any]] = {
             r"\b(naloxone|narcan)\s+(needed|used|given)\b",
             r"\b(not\s+breathing|stopped\s+breathing|blue\s+lips|unresponsive)\s+.{0,30}(pill|drug|opioid|heroin|fentanyl|morphine|methadone)\b",
             r"\b(heroin|fentanyl|opioid)\s+(overdose|OD)\b",
+        ],
+    },
+    "hypoglycemia": {
+        "label": "Severe / Acute Hypoglycemia",
+        "triggers": [
+            r"\b(severe\s+)?hypoglycemia\b",
+            r"\b(blood\s+sugar|glucose)\s+(is\s+)?(critically\s+low|under\s+50|under\s+40|less\s+than\s+50|less\s+than\s+40|dropping\s+fast|crashing)\b",
+            r"\b(shaky|sweating|confused|dizzy)\s+and\s+(blood\s+sugar|glucose)\s+(low|dropping)\b",
+            r"\binsulin\s+shock\b",
+            r"\bdiabetic\s+(and\s+)?(unresponsive|confused|passing\s+out)\b",
+        ],
+    },
+    "dka_hyperglycemic_crisis": {
+        "label": "Diabetic Ketoacidosis / Hyperglycemic Crisis",
+        "triggers": [
+            r"\b(diabetic\s+ketoacidosis|dka)\b",
+            r"\b(blood\s+sugar|glucose)\s+(over\s+400|over\s+500|over\s+600|high\s+and\s+vomiting)\b",
+            r"\b(fruity|acetone)\s+(breath|odor)\b",
+            r"\b(high\s+ketones|ketones\s+in\s+urine)\s+and\s+(vomiting|nausea|abdominal\s+pain)\b",
+            r"\bkussmaul\s+breathing\b",
+        ],
+    },
+    "pulmonary_embolism": {
+        "label": "Pulmonary Embolism / Acute Clot Alert",
+        "triggers": [
+            r"\b(pulmonary\s+embolism|pulmonary\s+embolus|pe|lung\s+clot)\b",
+            r"\b(sudden\s+)?(sharp\s+)?chest\s+pain\s+(when|upon)\s+(breathing|inhaling|taking\s+a\s+breath)\b",
+            r"\bpleuritic\s+chest\s+pain\b",
+            r"\b(shortness\s+of\s+breath|can'?t\s+breathe)\s+and\s+(swollen\s+calf|calf\s+pain|leg\s+swelling|dvt)\b",
+            r"\bdeep\s+vein\s+thrombosis\b",
         ],
     },
 }
