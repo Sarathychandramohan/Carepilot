@@ -308,6 +308,7 @@ async def submit_doctor_review(
             status_code=422,
             detail=f"Invalid doctor_action '{req.doctor_action}'. Must be one of ('approved', 'edited', 'rejected')",
         )
+    canonical_action = action_map[action_raw]
     row = resolve_consultation(db, consultation_id)
     if not row:
         raise HTTPException(status_code=404, detail="Consultation not found")
