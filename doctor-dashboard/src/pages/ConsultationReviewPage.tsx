@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useWorkflowStore } from '../services/mock/mockWorkflow';
 import { consultationApi, BackendConsultationDetail } from '../services/api/consultationApi';
+import { patientApi, PatientEhrData } from '../services/api/patientApi';
 import { Dialog } from '@headlessui/react';
 import { ArrowUpRight, ArrowDownRight, ExternalLink, AlertCircle, FileText, CheckCircle2, ChevronLeft, Save, Pencil, Sparkles, RotateCcw, ShieldAlert, Cpu } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -44,6 +45,16 @@ export function ConsultationReviewPage() {
   const [backendConsultation, setBackendConsultation] = useState<BackendConsultationDetail | null>(null);
   const [reviewStartTime] = useState(Date.now());
   const [selectedCategories, setSelectedCategories] = useState<Record<string, boolean>>({ no_change: true });
+  const [patientEhr, setPatientEhr] = useState<PatientEhrData | null>(null);
+
+  useEffect(() => {
+    const pid = backendConsultation?.patient_id || consultation?.patientId;
+    if (pid) {
+      patientApi.getPatientEhr(pid)
+        .then(data => setPatientEhr(data))
+        .catch(err => console.warn('Could not load real patient EHR context:', err));
+    }
+  }, [backendConsultation?.patient_id, consultation?.patientId]);
   
   useEffect(() => {
     if (id) {
@@ -101,23 +112,24 @@ export function ConsultationReviewPage() {
     } : undefined
   };
 
-  const effectivePatient = patient || {
-    id: effectiveConsultation.patientId,
-    firstName: 'Christian',
-    lastName: 'Labadie',
-    age: 81,
-    gender: 'M' as const,
-    dateOfBirth: '1945-01-10',
-    conditions: [
+  const effectivePatient = {
+    id: patientEhr?.id || effectiveConsultation.patientId,
+    firstName: patientEhr?.firstName || (patient ? patient.firstName : 'Christian'),
+    lastName: patientEhr?.lastName || (patient ? patient.lastName : 'Labadie'),
+    age: patientEhr?.age || (patient ? patient.age : 81),
+    gender: (patientEhr?.gender || (patient ? patient.gender : 'M')) as 'M' | 'F',
+    dateOfBirth: patientEhr?.dateOfBirth || (patient ? patient.dateOfBirth : '1945-01-10'),
+    conditions: (patientEhr?.conditions && patientEhr.conditions.length > 0) ? patientEhr.conditions : (patient ? patient.conditions : [
       { id: 'c1', description: 'Chronic Kidney Disease Stage 3', startDate: '2019-04-12', active: true },
       { id: 'c2', description: 'Hypertension', startDate: '2015-08-20', active: true },
       { id: 'c3', description: 'Type 2 Diabetes', startDate: '2016-11-05', active: true }
-    ],
-    medications: [
+    ]),
+    medications: (patientEhr?.medications && patientEhr.medications.length > 0) ? patientEhr.medications : (patient ? patient.medications : [
       { id: 'm1', patientId: 'p1', name: 'Lisinopril', dosage: '10mg', frequency: 'Daily', startDate: '2019-05-01', active: true },
       { id: 'm2', patientId: 'p1', name: 'Metformin', dosage: '500mg', frequency: 'Twice daily', startDate: '2017-01-15', active: true }
-    ],
-    allergies: [],
+    ]),
+    labResults: patientEhr?.labResults || [],
+    allergies: patientEhr?.allergies || (patient ? patient.allergies : []),
     pendingConsultationCount: 1
   };
 
@@ -247,30 +259,60 @@ export function ConsultationReviewPage() {
 
           <div>
             <h3 className="text-sm font-semibold text-text-muted uppercase mb-2">Recent Labs</h3>
-            <div className="space-y-3">
-              <div className="p-3 border border-border-subtle rounded-md">
-                <div className="flex justify-between items-center mb-1">
-                  <span className="text-sm font-medium">Creatinine</span>
-                  <span className="text-xs text-text-muted">Aug 10, 2023</span>
+            {effectivePatient.labResults.length > 0 ? (
+              <div className="space-y-3">
+                {effectivePatient.labResults.slice(0, 5).map(lab => (
+                  <div key={lab.id} className="p-3 border border-border-subtle rounded-md bg-white">
+                    <div className="flex justify-between items-center mb-1">
+                      <span className="text-sm font-medium text-text-navy truncate max-w-[180px]">{lab.testName}</span>
+                      <span className="text-xs text-text-muted">{lab.date || 'Recent'}</span>
+                    </div>
+                    <div className="flex items-baseline justify-between">
+                      <div className="flex items-baseline space-x-2">
+                        <span className={cn("text-lg font-bold", lab.isOutOfRange ? "text-urgent" : "text-text-navy")}>
+                          {lab.value} {lab.unit}
+                        </span>
+                        {lab.referenceMin !== undefined && lab.referenceMax !== undefined && (
+                          <span className="text-[11px] text-text-muted font-mono">
+                            [{lab.referenceMin}-{lab.referenceMax}]
+                          </span>
+                        )}
+                      </div>
+                      {lab.isOutOfRange && (
+                        <span className="text-[10px] bg-red-100 text-urgent px-1.5 py-0.5 rounded font-bold uppercase">
+                          Abnormal
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="p-3 border border-border-subtle rounded-md">
+                  <div className="flex justify-between items-center mb-1">
+                    <span className="text-sm font-medium">Creatinine</span>
+                    <span className="text-xs text-text-muted">Aug 10, 2023</span>
+                  </div>
+                  <div className="flex items-baseline space-x-2">
+                    <span className="text-lg font-bold text-urgent">1.4 mg/dL</span>
+                    <span className="text-xs text-text-muted line-through">1.2</span>
+                    <ArrowUpRight className="w-4 h-4 text-urgent" />
+                  </div>
                 </div>
-                <div className="flex items-baseline space-x-2">
-                  <span className="text-lg font-bold text-urgent">1.4 mg/dL</span>
-                  <span className="text-xs text-text-muted line-through">1.2</span>
-                  <ArrowUpRight className="w-4 h-4 text-urgent" />
+                <div className="p-3 border border-border-subtle rounded-md">
+                  <div className="flex justify-between items-center mb-1">
+                    <span className="text-sm font-medium">eGFR</span>
+                    <span className="text-xs text-text-muted">Aug 10, 2023</span>
+                  </div>
+                  <div className="flex items-baseline space-x-2">
+                    <span className="text-lg font-bold text-urgent">47</span>
+                    <span className="text-xs text-text-muted line-through">51</span>
+                    <ArrowDownRight className="w-4 h-4 text-urgent" />
+                  </div>
                 </div>
               </div>
-              <div className="p-3 border border-border-subtle rounded-md">
-                <div className="flex justify-between items-center mb-1">
-                  <span className="text-sm font-medium">eGFR</span>
-                  <span className="text-xs text-text-muted">Aug 10, 2023</span>
-                </div>
-                <div className="flex items-baseline space-x-2">
-                  <span className="text-lg font-bold text-urgent">47</span>
-                  <span className="text-xs text-text-muted line-through">51</span>
-                  <ArrowDownRight className="w-4 h-4 text-urgent" />
-                </div>
-              </div>
-            </div>
+            )}
           </div>
         </div>
 

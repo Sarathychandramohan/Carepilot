@@ -22,7 +22,7 @@ export function QueuePage() {
         const mapped: Consultation[] = items.map(r => ({
           id: r.id,
           patientId: r.patient_id,
-          patientName: r.patient_id.includes('55dedab5') || r.patient_id === 'hero-001' ? 'Christian Labadie' : `Patient ${r.patient_id.slice(0, 8)}`,
+          patientName: r.patient_name || (r.patient_id.includes('55dedab5') || r.patient_id === 'hero-001' ? 'Christian Labadie' : `Patient ${r.patient_id.slice(0, 8)}`),
           query: r.query_text,
           status: 'doctor_review',
           threadStatus: 'awaiting_doctor',

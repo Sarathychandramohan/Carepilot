@@ -3,6 +3,7 @@ import { apiClient } from './apiClient';
 export interface QueueItemResponse {
   id: string;
   patient_id: string;
+  patient_name?: string;
   query_text: string;
   intent: string;
   urgency_final: 'routine' | 'soon' | 'urgent';
