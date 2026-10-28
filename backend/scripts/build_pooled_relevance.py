@@ -12,6 +12,7 @@ Pools the unique union and exports a clean template for human relevance judgment
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import pickle
 import random
@@ -29,7 +30,24 @@ BM25_PATH = PROJECT_ROOT / "rag_knowledge" / "bm25_index_v5.pkl"
 COLLECTION_NAME = "carepilot_kb_v5"
 EMBEDDING_MODEL_NAME = "BAAI/bge-small-en-v1.5"
 
-CANDIDATES_QUERY_PATH = PROJECT_ROOT / "data" / "queries" / "gold_scripted_candidate.jsonl"
+HISTORICAL_ARCHIVE_PATH = (
+    PROJECT_ROOT / "data" / "queries" / "archive" / "gold_scripted_candidate_legacy_leaked_8dc38285.jsonl"
+)
+EXPECTED_HISTORICAL_SHA256 = "8dc3828539bb552795e76b5f8afb3a8141d782d11ccd13f6d870a1f3c09d3fa1"
+
+
+def get_verified_historical_dataset_path(archive_path: Path = HISTORICAL_ARCHIVE_PATH) -> Path:
+    """Fail-closed loader verifying the historical unadjudicated candidate archive exists and matches its expected SHA-256."""
+    if not archive_path.exists():
+        raise FileNotFoundError(f"Required historical candidate archive not found: {archive_path}")
+    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    if digest != EXPECTED_HISTORICAL_SHA256:
+        raise ValueError(
+            f"Historical archive digest mismatch: expected {EXPECTED_HISTORICAL_SHA256}, got {digest}"
+        )
+    return archive_path
+
+
 OUTPUT_JSONL = PROJECT_ROOT / "data" / "queries" / "pooled_relevance_template.jsonl"
 OUTPUT_CSV = PROJECT_ROOT / "data" / "queries" / "pooled_relevance_template.csv"
 
@@ -68,9 +86,10 @@ def build_pooled_relevance(query_limit: int = 150, alpha: float = 0.5):
     # All chunk IDs for random control sampling
     all_chunk_ids = list(chunk_ids)
 
-    # 4. Load queries
+    # 4. Load queries from verified historical archive
+    archive_file = get_verified_historical_dataset_path()
     queries = []
-    with open(CANDIDATES_QUERY_PATH, "r", encoding="utf-8") as f:
+    with open(archive_file, "r", encoding="utf-8") as f:
         for line in f:
             if line.strip():
                 queries.append(json.loads(line))

@@ -254,6 +254,67 @@ class TestPipelineSkipReasons(unittest.TestCase):
     @patch("backend.app.pipeline.orchestrator.retrieve_ehr")
     @patch("backend.app.pipeline.orchestrator.retrieve_kb")
     @patch("backend.app.pipeline.orchestrator.run_d17_checks")
+    @patch("backend.app.pipeline.orchestrator.generate_draft")
+    @patch("backend.app.pipeline.orchestrator.validate_draft")
+    def test_orchestrator_passes_calibrated_nli_thresholds(
+        self, mock_val, mock_gen, mock_d17, mock_kb, mock_ehr, mock_urg, mock_intent, mock_rf
+    ):
+        mock_rf.return_value = {"has_firm_hit": False, "hit_type": "none", "primary_category": None, "soft_hits": []}
+        mock_intent.return_value = {
+            "intent": "medication_query",
+            "route": "draft",
+            "intent_confidence": 0.90,
+            "intent_probs": {"medication_query": 0.90},
+            "embedding": [0.0] * 384,
+        }
+        mock_urg.return_value = {
+            "urgency_classifier": "routine",
+            "urgency_score": 0.1,
+            "urgency_probs": {"routine": 0.9},
+        }
+        mock_ehr.return_value = []
+        mock_kb.return_value = []
+        mock_d17.return_value = {"manual_required": False, "patient_ehr_mismatch": False, "missing_context": False, "reason": None}
+        mock_gen.return_value = GeneratedDraft(
+            sentences=[DraftSentence(text="Take lisinopril in the morning.", citations=["ehr:rx:1"])],
+            overall_tone="informative",
+            recommended_followup=None,
+            urgency_assessment="routine",
+            llm_model="qwen3:8b",
+            prompt_version="v1",
+            generation_latency_ms=500,
+            raw_llm_output="{}",
+        )
+        mock_val.return_value = ValidationResult(
+            citation_coverage=1.0,
+            citation_validity=1.0,
+            avg_nli_entailment=0.85,
+            validation_status="passed",
+            has_outlier_only_sentence=False,
+            per_sentence=[],
+        )
+
+        run_pipeline(
+            patient_id="test-p-nli",
+            query_text="When should I take my medication?",
+            db=self.mock_db,
+        )
+
+        mock_val.assert_called_once()
+        _, kwargs = mock_val.call_args
+        self.assertEqual(kwargs.get("coverage_threshold"), 0.80)
+        self.assertEqual(kwargs.get("nli_pass_threshold"), 0.15)
+        self.assertEqual(kwargs.get("nli_warn_threshold"), 0.001)
+        self.assertEqual(kwargs.get("contradiction_ceiling"), 0.05)
+        # Verify that resurrected 0.30 warning gate is strictly absent
+        self.assertNotEqual(kwargs.get("nli_warn_threshold"), 0.30)
+
+    @patch("backend.app.pipeline.orchestrator.evaluate_red_flags")
+    @patch("backend.app.pipeline.orchestrator.classify_intent")
+    @patch("backend.app.pipeline.orchestrator.classify_urgency")
+    @patch("backend.app.pipeline.orchestrator.retrieve_ehr")
+    @patch("backend.app.pipeline.orchestrator.retrieve_kb")
+    @patch("backend.app.pipeline.orchestrator.run_d17_checks")
     def test_skip_reason_ehr_mismatch(
         self, mock_d17, mock_kb, mock_ehr, mock_urg, mock_intent, mock_rf
     ):

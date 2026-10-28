@@ -141,11 +141,11 @@ def train_and_evaluate():
     print(classification_report(test_urgencies, test_urgency_preds, digits=4))
 
     # -----------------------------------------------------------------------
-    # 4b. Benchmark on Real Gold Dataset (500 Queries)
+    # 4b. Benchmark on Candidate Gold Development Split (Dev Only: 149 Queries)
     # -----------------------------------------------------------------------
-    gold_texts, gold_intents, gold_urgencies = load_dataset_split(GOLD_PATH)
+    gold_texts, gold_intents, gold_urgencies = load_dataset_split(GOLD_PATH, split_filter="dev")
     if gold_texts:
-        print(f"\n[4b] Evaluating on Human-Annotated Gold Dataset ({len(gold_texts)} queries)...")
+        print(f"\n[4b] Evaluating on Candidate Gold Development Split ({len(gold_texts)} queries)...")
         X_gold = embedder.encode(gold_texts, normalize_embeddings=True, show_progress_bar=False)
 
         # Apply tau_intent confidence threshold for unsupported route
@@ -178,7 +178,11 @@ def train_and_evaluate():
     print("\n[5/5] Saving trained models and manifest...")
 
     with open(MODELS_DIR / "intent_classifier.pkl", "wb") as f:
-        pickle.dump({"model": intent_clf, "classes": list(intent_clf.classes_)}, f)
+        pickle.dump({
+            "model": intent_clf,
+            "classes": list(intent_clf.classes_),
+            "tau_intent": tau_intent,
+        }, f)
 
     with open(MODELS_DIR / "urgency_classifier.pkl", "wb") as f:
         pickle.dump({
@@ -186,7 +190,7 @@ def train_and_evaluate():
             "classes": urgency_classes,
             "tau_high": tau_high,
             "tau_soon": tau_soon,
-            "tau_intent": 0.45,
+            "tau_intent": tau_intent,  # Retained for backward compatibility with legacy consumers
         }, f)
 
     metrics_report = {

@@ -17,6 +17,7 @@ Routing Policy:
 """
 from __future__ import annotations
 
+import math
 import pickle
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,23 @@ MODELS_DIR = PROJECT_ROOT / "models"
 INTENT_MODEL_PATH = MODELS_DIR / "intent_classifier.pkl"
 URGENCY_MODEL_PATH = MODELS_DIR / "urgency_classifier.pkl"
 EMBEDDING_MODEL_NAME = "BAAI/bge-small-en-v1.5"
+DEFAULT_TAU_INTENT: float = 0.45
+
+
+def validate_tau_intent(raw_val: Any) -> float | None:
+    """
+    Validates that raw_val is a finite numeric probability in the inclusive range [0.0, 1.0].
+    Returns float value if valid, or None if invalid (including NaN, +/-inf, out of range, or unparseable).
+    """
+    if raw_val is None:
+        return None
+    try:
+        val = float(raw_val)
+    except (ValueError, TypeError):
+        return None
+    if not math.isfinite(val) or not (0.0 <= val <= 1.0):
+        return None
+    return val
 
 _EMBEDDER = None
 _INTENT_DATA = None
@@ -89,11 +107,33 @@ def classify_intent(query_text: str) -> dict[str, Any]:
     """
     embedder = get_embedder()
     intent_data = load_intent_model()
-    urgency_data = load_urgency_model()  # tau_intent is stored in urgency pkl
 
-    intent_clf = intent_data["model"]
-    intent_classes = intent_data["classes"]
-    tau_intent: float = urgency_data.get("tau_intent", 0.45)
+    intent_clf = intent_data.get("model") if isinstance(intent_data, dict) else None
+    intent_classes = intent_data.get("classes") if isinstance(intent_data, dict) else None
+    if intent_clf is None or intent_classes is None or not hasattr(intent_clf, "predict_proba"):
+        raise ValueError(
+            "Malformed intent classifier artifact: missing 'model' or 'classes', "
+            "or model lacks predict_proba method."
+        )
+
+    # Decoupled tau_intent retrieval with defensive range validation [0.0, 1.0]:
+    # 1. Prefer valid tau_intent stored directly in the intent artifact
+    # 2. Fall back to valid legacy tau_intent from urgency artifact when needed
+    # 3. Fall back to DEFAULT_TAU_INTENT (0.45) when neither source provides a valid value
+    tau_intent = None
+    if isinstance(intent_data, dict):
+        tau_intent = validate_tau_intent(intent_data.get("tau_intent"))
+
+    if tau_intent is None:
+        try:
+            urgency_data = load_urgency_model()
+            if isinstance(urgency_data, dict):
+                tau_intent = validate_tau_intent(urgency_data.get("tau_intent"))
+        except Exception:
+            tau_intent = None
+
+    if tau_intent is None:
+        tau_intent = DEFAULT_TAU_INTENT
 
     emb: ndarray = embedder.encode([query_text], normalize_embeddings=True)
 
@@ -135,6 +175,48 @@ def classify_intent(query_text: str) -> dict[str, Any]:
     }
 
 
+REQUIRED_URGENCY_CLASSES = {"routine", "soon", "urgent"}
+
+
+def validate_urgency_classes(classes: Any, num_probs: int | None = None) -> dict[str, int]:
+    """
+    Validates that model class metadata contains exactly {'routine', 'soon', 'urgent'}
+    without duplicates, and that probability vector dimensions match class count.
+
+    Returns a mapping {class_name: index_in_classes}.
+    Raises ValueError on any metadata or dimension anomaly.
+    """
+    if not isinstance(classes, (list, tuple, np.ndarray)):
+        raise ValueError(
+            f"Urgency classes metadata must be a list, tuple, or ndarray, got {type(classes).__name__}"
+        )
+
+    class_list = [str(c) for c in classes]
+    if len(class_list) != len(set(class_list)):
+        raise ValueError(f"Urgency classes metadata contains duplicate classes: {class_list}")
+
+    class_set = set(class_list)
+    if class_set != REQUIRED_URGENCY_CLASSES:
+        missing = REQUIRED_URGENCY_CLASSES - class_set
+        unexpected = class_set - REQUIRED_URGENCY_CLASSES
+        err_parts = []
+        if missing:
+            err_parts.append(f"missing {sorted(list(missing))}")
+        if unexpected:
+            err_parts.append(f"unexpected {sorted(list(unexpected))}")
+        raise ValueError(
+            f"Invalid urgency model classes ({', '.join(err_parts)}): "
+            f"expected {sorted(list(REQUIRED_URGENCY_CLASSES))}, got {class_list}"
+        )
+
+    if num_probs is not None and len(class_list) != num_probs:
+        raise ValueError(
+            f"Urgency probability vector length ({num_probs}) does not match class count ({len(class_list)})"
+        )
+
+    return {c: class_list.index(c) for c in REQUIRED_URGENCY_CLASSES}
+
+
 def classify_urgency(
     query_text: str,
     embedding: ndarray | None = None,
@@ -158,9 +240,11 @@ def classify_urgency(
 
     urgency_probs_arr = urgency_clf.predict_proba(embedding)[0]
 
-    urgent_idx = urgency_classes.index("urgent") if "urgent" in urgency_classes else 0
-    soon_idx = urgency_classes.index("soon") if "soon" in urgency_classes else 1
-    routine_idx = urgency_classes.index("routine") if "routine" in urgency_classes else 2
+    class_indices = validate_urgency_classes(urgency_classes, len(urgency_probs_arr))
+
+    urgent_idx = class_indices["urgent"]
+    soon_idx = class_indices["soon"]
+    routine_idx = class_indices["routine"]
 
     urgent_prob = float(urgency_probs_arr[urgent_idx])
     soon_prob = float(urgency_probs_arr[soon_idx])

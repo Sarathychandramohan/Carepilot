@@ -49,9 +49,12 @@ class Settings(BaseSettings):
     kb_final_top_n: int = 8              # Final KB chunks sent to LLM
     ehr_retrieval_k: int = 5             # EHR rows per category (lab, condition, rx)
 
-    # ── Validation Thresholds (Pillar B P7) ──────────────────────────────────
-    faithfulness_threshold: float = 0.80  # Citation coverage floor
-    nli_entailment_threshold: float = 0.40  # NLI entailment floor per sentence
+    # ── Validation Thresholds (Pillar B P7 / Decision D-006) ──────────────────
+    faithfulness_threshold: float = 0.80    # Citation coverage floor (COVERAGE_THRESHOLD)
+    nli_pass_threshold: float = 0.15        # Direct entailment threshold for unflagged pass (D-006)
+    nli_warn_threshold: float = 0.001       # Entailment noise floor for warning gating (D-006)
+    nli_entailment_threshold: float = 0.15  # Alias for backward compatibility (matches nli_pass_threshold)
+    contradiction_ceiling: float = 0.05     # Hallucination/contradiction ceiling (D-006)
 
     # ── API Server ────────────────────────────────────────────────────────────
     backend_host: str = "0.0.0.0"

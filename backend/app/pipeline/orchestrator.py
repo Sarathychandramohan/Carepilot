@@ -320,8 +320,9 @@ def run_pipeline(
     validation = validate_draft(
         draft, ehr_chunks, kb_chunks,
         coverage_threshold=settings.faithfulness_threshold,
-        nli_pass_threshold=settings.nli_entailment_threshold,
-        nli_warn_threshold=settings.nli_entailment_threshold * 0.75,
+        nli_pass_threshold=settings.nli_pass_threshold,
+        nli_warn_threshold=settings.nli_warn_threshold,
+        contradiction_ceiling=settings.contradiction_ceiling,
     )
 
     consultation.faithfulness_score = validation.citation_coverage

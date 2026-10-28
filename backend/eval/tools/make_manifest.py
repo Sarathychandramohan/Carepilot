@@ -149,6 +149,9 @@ def make_manifest() -> dict[str, Any]:
         },
         "thresholds": THRESHOLDS,
         "files_sha256": {
+            "data/queries/gold_scripted_candidate.jsonl": sha256_file(
+                PROJECT_ROOT / "data" / "queries" / "gold_scripted_candidate.jsonl"
+            ),
             "data/queries/gold_synthetic_pilot_labels_sealed.csv": sha256_file(
                 PROJECT_ROOT / "data" / "queries" / "gold_synthetic_pilot_labels_sealed.csv"
             ),

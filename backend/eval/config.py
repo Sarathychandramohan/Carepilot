@@ -23,7 +23,12 @@ ACTIVE_ABLATION_ARMS: list[str] = [
     "no_classifier",
 ]
 
-from backend.app.pipeline.classify import load_urgency_model
+from backend.app.pipeline.classify import (
+    DEFAULT_TAU_INTENT,
+    load_intent_model,
+    load_urgency_model,
+    validate_tau_intent,
+)
 from backend.app.pipeline.retrieve_kb import DEFAULT_ALPHA
 from backend.app.pipeline.validate import (
     CONTRADICTION_CEILING,
@@ -44,7 +49,27 @@ try:
     _urg_model = load_urgency_model()
     tau_high: float = float(_urg_model["tau_high"])
     tau_soon: float = float(_urg_model["tau_soon"])
-    tau_intent: float = float(_urg_model.get("tau_intent", 0.45))
+
+    # Retrieve tau_intent with defensive range validation [0.0, 1.0]:
+    # 1. Prefer valid tau_intent from intent model
+    # 2. Fall back to valid legacy tau_intent from urgency model
+    # 3. Fall back to DEFAULT_TAU_INTENT (0.45)
+    tau_intent_val = None
+    try:
+        _intent_model = load_intent_model()
+        if isinstance(_intent_model, dict):
+            tau_intent_val = validate_tau_intent(_intent_model.get("tau_intent"))
+    except Exception:
+        tau_intent_val = None
+
+    if tau_intent_val is None:
+        if isinstance(_urg_model, dict):
+            tau_intent_val = validate_tau_intent(_urg_model.get("tau_intent"))
+
+    if tau_intent_val is None:
+        tau_intent_val = DEFAULT_TAU_INTENT
+
+    tau_intent: float = float(tau_intent_val)
 except Exception as err:
     raise RuntimeError(
         f"Critical error loading pipeline model/thresholds in eval.config: {err}"

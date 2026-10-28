@@ -278,6 +278,68 @@ class TestCitationIDStandardization(unittest.TestCase):
         # MUST hard-fail to manual_required despite 100% coverage
         self.assertEqual(val_mixed.validation_status, "manual_required")
 
+    def test_calibrated_nli_threshold_behavior_and_d006_contrast(self):
+        """
+        Verify Decision D-006 calibrated behavior:
+          1. Operational clinical advice in low-entailment range (e.g. 0.02) passes with warning.
+          2. Under the old 0.30 threshold, this same draft hard-fails to manual_required.
+          3. Contradiction ceiling (>= 0.05) strictly hard-fails to manual_required.
+          4. Below noise floor (< 0.001) strictly hard-fails to manual_required.
+        """
+        from unittest.mock import patch
+        import numpy as np
+
+        valid_chunk = KBChunk(
+            chunk_id="kb:KB-MP0042:chunk0003",
+            doc_id="KB-MP0042",
+            source_name="MedlinePlus",
+            source_url="http://example.com",
+            title="Chronic Kidney Disease",
+            text="Dietary modifications and sodium restriction help slow chronic kidney disease.",
+            score_hybrid=0.85,
+        )
+        draft = GeneratedDraft(
+            sentences=[DraftSentence(
+                text="Please schedule a routine follow-up with your nephrologist in 3 months.",
+                citations=["kb:KB-MP0042:chunk0003"]
+            )],
+            overall_tone="informative",
+            recommended_followup=None,
+            urgency_assessment="routine",
+            llm_model="test-llm",
+            prompt_version="v1",
+            generation_latency_ms=100,
+            raw_llm_output="{}",
+        )
+
+        # 1. Advice scenario: entailment=0.02, contradiction=0.005, neutral=0.975 (softmax collapse)
+        # DeBERTa label order: [contradiction=0, entailment=1, neutral=2]
+        mock_advice_scores = np.array([[0.005, 0.02, 0.975]])
+        with patch("backend.app.pipeline.validate._get_nli_model") as mock_nli:
+            mock_nli.return_value.predict.return_value = mock_advice_scores
+            # Default calibrated thresholds (pass=0.15, warn=0.001, ceiling=0.05)
+            val_calibrated = validate_draft(draft, [], [valid_chunk])
+            self.assertEqual(val_calibrated.validation_status, "passed_with_warning")
+
+            # Contrast with old uncalibrated 0.30 warning threshold:
+            val_old_gate = validate_draft(draft, [], [valid_chunk], nli_warn_threshold=0.30)
+            self.assertEqual(val_old_gate.validation_status, "manual_required")
+
+        # 2. Contradiction scenario: contradiction=0.08 (>= 0.05 ceiling) -> manual_required
+        mock_contra_scores = np.array([[0.08, 0.20, 0.72]])
+        with patch("backend.app.pipeline.validate._get_nli_model") as mock_nli:
+            mock_nli.return_value.predict.return_value = mock_contra_scores
+            val_contra = validate_draft(draft, [], [valid_chunk])
+            self.assertEqual(val_contra.validation_status, "manual_required")
+            self.assertGreaterEqual(val_contra.max_contradiction, 0.05)
+
+        # 3. Complete noise floor collapse: entailment=0.0005 (< 0.001 floor) -> manual_required
+        mock_noise_scores = np.array([[0.001, 0.0005, 0.9985]])
+        with patch("backend.app.pipeline.validate._get_nli_model") as mock_nli:
+            mock_nli.return_value.predict.return_value = mock_noise_scores
+            val_noise = validate_draft(draft, [], [valid_chunk])
+            self.assertEqual(val_noise.validation_status, "manual_required")
+
 
 class TestOrchestratorAuthorizationGate(unittest.TestCase):
     def test_no_classifier_is_eval_gate(self):

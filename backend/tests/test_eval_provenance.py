@@ -13,6 +13,21 @@ def test_eval_thresholds_match_metric_constants():
     assert config.THRESHOLDS["lab_date_window_days"] == LAB_DATE_WINDOW_DAYS
 
 
+def test_settings_match_calibrated_validation_thresholds():
+    from backend.app.core.settings import settings
+    from backend.app.pipeline.validate import (
+        COVERAGE_THRESHOLD,
+        NLI_PASS_THRESHOLD,
+        NLI_WARN_THRESHOLD,
+        CONTRADICTION_CEILING,
+    )
+    assert settings.faithfulness_threshold == COVERAGE_THRESHOLD
+    assert settings.nli_pass_threshold == NLI_PASS_THRESHOLD
+    assert settings.nli_warn_threshold == NLI_WARN_THRESHOLD
+    assert settings.contradiction_ceiling == CONTRADICTION_CEILING
+    assert settings.nli_entailment_threshold == NLI_PASS_THRESHOLD
+
+
 def test_report_excludes_dry_run_and_invalid_runs():
     base = {
         "status": "completed",
