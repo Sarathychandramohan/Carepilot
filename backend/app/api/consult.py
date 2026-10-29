@@ -11,14 +11,16 @@ or manual_required status if any gate failed).
 from __future__ import annotations
 
 from typing import Optional
+import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Header
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 import datetime
 
-from backend.app.db.models_v3 import Consultation
+from backend.app.db.models_v3 import Consultation, Patient
+from backend.app.core.auth import Principal, require_clinician, require_patient
 from backend.app.pipeline.orchestrator import run_pipeline
 from backend.app.pipeline.generate import (
     EDIT_CATEGORIES_TEMPLATE,
@@ -28,31 +30,7 @@ from backend.app.pipeline.generate import (
 )
 
 router = APIRouter(prefix="/api/consult", tags=["Pillar B — Consultation"])
-
-
-# ---------------------------------------------------------------------------
-# Authorization Dependencies
-# ---------------------------------------------------------------------------
-
-def require_doctor_role(
-    x_user_role: Optional[str] = Header(None, alias="X-User-Role"),
-    role: Optional[str] = Query(None, description="Clinician role query parameter"),
-) -> str:
-    """
-    Enforces that caller has doctor/clinician authorization to view or review
-    unredacted clinical consultation records (drafts, NLI metrics, audit notes).
-    Patients must use the patient-scoped endpoint /api/patient/{patient_id}/consultations/{id}.
-    """
-    header_val = x_user_role if isinstance(x_user_role, str) else None
-    query_val = role if isinstance(role, str) else None
-    authorized_role = (header_val or query_val or "").lower().strip()
-    if authorized_role not in ("doctor", "clinician", "physician", "admin"):
-        raise HTTPException(
-            status_code=403,
-            detail="Forbidden: Clinician review access requires doctor role ('X-User-Role: doctor' header or role='doctor'). "
-                   "Patients must access consultations via /api/patient/{patient_id}/consultations/{id}.",
-        )
-    return authorized_role
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -108,6 +86,7 @@ class ConsultResponse(BaseModel):
     generation_latency_ms: Optional[int]
     faithfulness_score: Optional[float]
     citation_entailment_score: Optional[float]
+    emergency_guidance: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -155,6 +134,7 @@ class DeliveryResponse(BaseModel):
 async def submit_consultation(
     req: ConsultRequest,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(require_patient),
 ) -> ConsultResponse:
     """
     Submit a patient query through the full Pillar B pipeline (P1→P8).
@@ -167,24 +147,34 @@ async def submit_consultation(
 
     Returns the consultation record with pipeline outcomes.
     """
-    if req.ablation_config not in ("full", "no_ehr", "no_classifier", "unified_context"):
+    if req.ablation_config != "full" or req.is_eval or req.edit_memory:
         raise HTTPException(
-            status_code=422,
-            detail=f"Invalid ablation_config '{req.ablation_config}'. "
-                   "Must be one of: full, no_ehr, no_classifier, unified_context",
+            status_code=403,
+            detail="Patient submissions must use the standard clinical pipeline",
         )
+    if req.patient_id != principal.patient_id:
+        raise HTTPException(status_code=403, detail="Cannot submit for another patient")
+    if not db.query(Patient.id).filter(Patient.id == principal.patient_id).first():
+        raise HTTPException(status_code=404, detail="Linked patient record not found")
 
-    from backend.app.api.patient import resolve_patient_id
-    resolved_pid = resolve_patient_id(req.patient_id)
-
-    consultation = run_pipeline(
-        patient_id=resolved_pid,
-        query_text=req.query_text,
-        db=db,
-        ablation_config=req.ablation_config,
-        edit_memory=req.edit_memory,
-        is_eval=req.is_eval,
-    )
+    try:
+        consultation = run_pipeline(
+            patient_id=principal.patient_id,
+            query_text=req.query_text,
+            db=db,
+            ablation_config=req.ablation_config,
+            edit_memory=req.edit_memory,
+            is_eval=req.is_eval,
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        db.rollback()
+        logger.exception("Consultation pipeline failed before a safe response was persisted")
+        raise HTTPException(
+            status_code=503,
+            detail="The consultation could not be processed or saved; please retry safely",
+        )
 
     return ConsultResponse(
         consultation_id=consultation.id,
@@ -204,41 +194,33 @@ async def submit_consultation(
         generation_latency_ms=consultation.generation_latency_ms,
         faithfulness_score=consultation.faithfulness_score,
         citation_entailment_score=consultation.citation_entailment_score,
+        emergency_guidance=(
+            "This message may describe an emergency. Contact local emergency services now; "
+            "do not wait for a portal response."
+            if consultation.is_red_flag_override else None
+        ),
     )
 
 
-def resolve_consultation(db: Session, consultation_id: str) -> Optional[Consultation]:
-    """Find consultation by exact UUID or resolve mock alias (e.g. consult-001)."""
-    row = db.query(Consultation).filter(Consultation.id == consultation_id).first()
-    if row:
-        return row
-    if consultation_id.startswith("consult-"):
-        items = (
-            db.query(Consultation)
-            .order_by(Consultation.created_at.desc())
-            .limit(10)
-            .all()
-        )
-        try:
-            idx = int(consultation_id.split("-")[-1]) - 1
-            if 0 <= idx < len(items):
-                return items[idx]
-        except Exception:
-            pass
-        if items:
-            return items[0]
-    return None
+def resolve_consultation(
+    db: Session, consultation_id: str, *, for_update: bool = False
+) -> Optional[Consultation]:
+    """Find a consultation by exact ID only, optionally locking the row."""
+    query = db.query(Consultation).filter(Consultation.id == consultation_id)
+    if for_update:
+        query = query.with_for_update()
+    return query.first()
 
 
 @router.get("/{consultation_id}", response_model=dict)
 async def get_consultation(
     consultation_id: str,
     db: Session = Depends(get_db),
-    _role: str = Depends(require_doctor_role),
+    _principal: Principal = Depends(require_clinician),
 ) -> dict:
     """
     Retrieve a single clinical consultation record by ID (clinician view).
-    Requires doctor authorization ('X-User-Role: doctor' or role='doctor').
+    Requires a server-verified clinician principal.
     Patients must access their responses via /api/patient/{patient_id}/consultations/{id}.
     """
     row = resolve_consultation(db, consultation_id)
@@ -256,6 +238,12 @@ async def get_consultation(
         "is_high_priority": row.is_high_priority,
         "is_red_flag_override": row.is_red_flag_override,
         "ai_draft": row.ai_draft_json,
+        "ehr_chunks": row.ehr_chunks_json or [],
+        "kb_chunks": row.kb_chunks_json or [],
+        "patient_ehr_mismatch_flag": row.patient_ehr_mismatch_flag,
+        "missing_context_flag": row.missing_context_flag,
+        "skip_reason": row.skip_reason,
+        "faithfulness_details": row.faithfulness_details,
         "faithfulness_score": row.faithfulness_score,
         "citation_entailment_score": row.citation_entailment_score,
         "ablation_arm": row.ablation_arm,
@@ -283,6 +271,7 @@ async def submit_doctor_review(
     consultation_id: str,
     req: DoctorReviewRequest,
     db: Session = Depends(get_db),
+    _principal: Principal = Depends(require_clinician),
 ) -> DoctorReviewResponse:
     """
     Submit clinician review for a consultation (B5 / S9 review tracking).
@@ -309,9 +298,33 @@ async def submit_doctor_review(
             detail=f"Invalid doctor_action '{req.doctor_action}'. Must be one of ('approved', 'edited', 'rejected')",
         )
     canonical_action = action_map[action_raw]
-    row = resolve_consultation(db, consultation_id)
+    row = resolve_consultation(db, consultation_id, for_update=True)
     if not row:
         raise HTTPException(status_code=404, detail="Consultation not found")
+    if row.thread_status != "awaiting_doctor" or row.doctor_action is not None:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Consultation cannot be reviewed from state '{row.thread_status}'",
+        )
+
+    # A firm red-flag is an emergency routing decision, not an ordinary draft
+    # awaiting approval.  Until a separately designed emergency-resolution
+    # workflow exists, fail closed rather than allowing approve/edit to replace
+    # the patient-facing emergency guidance.  Rejection remains available so a
+    # clinician can close an incorrectly flagged item without releasing text.
+    if (
+        getattr(row, "is_red_flag_override", False) is True
+        and canonical_action in ("approved", "edited")
+    ):
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Red-flag consultations cannot use the ordinary approval workflow; "
+                "emergency guidance remains active"
+            ),
+        )
 
     # Extract draft text
     draft_text = ""
@@ -323,6 +336,9 @@ async def submit_doctor_review(
     if final_response is None:
         if canonical_action in ("approved", "edited"):
             final_response = draft_text
+    if canonical_action in ("approved", "edited") and not (final_response or "").strip():
+        db.rollback()
+        raise HTTPException(status_code=422, detail="Approved response cannot be empty")
 
     # Populate all 12 edit categories
     cats = {k: int(bool((req.edit_categories or {}).get(k, 0))) for k in EDIT_CATEGORIES_TEMPLATE}
@@ -336,7 +352,7 @@ async def submit_doctor_review(
     now = datetime.datetime.utcnow()
     row.doctor_action = canonical_action
     row.reject_reason = req.reject_reason
-    row.final_response = final_response
+    row.final_response = final_response if canonical_action != "rejected" else None
     row.edit_categories_json = cats
     row.consultation_edit_weight = weight
     row.doctor_review_seconds = req.doctor_review_seconds
@@ -369,23 +385,47 @@ async def submit_doctor_review(
 async def deliver_consultation(
     consultation_id: str,
     db: Session = Depends(get_db),
+    _principal: Principal = Depends(require_clinician),
 ) -> DeliveryResponse:
     """
-    Deliver doctor-approved consultation response to the patient (P10).
+    Release a doctor-approved response in the patient portal (P10).
 
     - Verifies that thread_status is 'approved'.
     - Sanitizes final_response by stripping internal tokens, citations, context markers, and code blocks.
-    - Records delivered_at and patient_notified_at timestamps.
+    - Records delivered_at as portal release time. It does not claim an external
+      notification provider confirmed delivery.
     - Transitions thread_status to 'delivered'.
     """
-    row = resolve_consultation(db, consultation_id)
+    row = resolve_consultation(db, consultation_id, for_update=True)
     if not row:
         raise HTTPException(status_code=404, detail="Consultation not found")
 
-    if row.doctor_action not in ("approved", "edited"):
+    # Defense in depth for rows approved before the review guard existed.
+    # Ordinary delivery must never replace emergency guidance for a red flag.
+    if getattr(row, "is_red_flag_override", False) is True:
+        db.rollback()
         raise HTTPException(
-            status_code=400,
-            detail=f"Consultation cannot be delivered. Doctor review action must be 'approved' or 'edited' (currently '{row.doctor_action}').",
+            status_code=409,
+            detail=(
+                "Red-flag consultations cannot be released through the ordinary "
+                "delivery workflow; emergency guidance remains active"
+            ),
+        )
+
+    if row.thread_status == "delivered" and row.delivered_at and row.final_response:
+        return DeliveryResponse(
+            consultation_id=row.id,
+            patient_id=row.patient_id,
+            thread_status="delivered",
+            final_response=row.final_response,
+            delivered_at=str(row.delivered_at),
+        )
+
+    if row.thread_status != "approved" or row.doctor_action not in ("approved", "edited"):
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Consultation cannot be delivered from state '{row.thread_status}'.",
         )
 
     clean_text = sanitize_delivery_text(row.final_response or "")
@@ -395,7 +435,6 @@ async def deliver_consultation(
     now = datetime.datetime.utcnow()
     row.final_response = clean_text
     row.delivered_at = now
-    row.patient_notified_at = now
     row.thread_status = "delivered"
 
     db.commit()

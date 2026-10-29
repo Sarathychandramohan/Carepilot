@@ -30,9 +30,9 @@ export interface Patient {
   id: string;
   firstName: string;
   lastName: string;
-  dateOfBirth: string;
-  gender: 'M' | 'F';
-  age: number;
+  dateOfBirth: string | null;
+  gender: string | null;
+  age: number | null;
   conditions: Condition[];
   medications: Medication[];
   allergies: Allergy[];
@@ -69,8 +69,8 @@ export interface Medication {
   id: string;
   patientId: string;
   name: string;
-  dosage: string;
-  frequency: string;
+  dosage: string | null;
+  frequency: string | null;
   startDate: string;
   stopDate?: string;
   active: boolean;

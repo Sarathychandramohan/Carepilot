@@ -6,7 +6,8 @@ export interface PatientNotification {
   category: 'consultation' | 'appointment' | 'system';
   title: string;
   body: string;
-  read: boolean;
+  read: boolean | null;
+  readStatus?: 'unavailable';
   relatedId?: string;
   createdAt: string;
 }

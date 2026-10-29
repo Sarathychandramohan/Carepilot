@@ -16,6 +16,7 @@ from sqlalchemy import case, desc, text
 from sqlalchemy.orm import Session
 
 from backend.app.db.models_v3 import Consultation, Patient
+from backend.app.core.auth import Principal, require_clinician
 
 router = APIRouter(prefix="/api/queue", tags=["Pillar B — Doctor Queue"])
 
@@ -35,6 +36,7 @@ async def get_queue(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
+    _principal: Principal = Depends(require_clinician),
 ) -> list[dict]:
     """
     Returns consultations awaiting doctor review.
@@ -84,12 +86,6 @@ async def get_queue(
     results = []
     for r in rows:
         p_name = patient_name_map.get(r.patient_id)
-        if not p_name and r.patient_id:
-            if "55dedab5" in r.patient_id or r.patient_id in ("hero-001", "p1", "patient-001"):
-                p_name = "Christian Labadie"
-            else:
-                p_name = f"Patient {r.patient_id[:8]}"
-
         results.append({
             "id": r.id,
             "patient_id": r.patient_id,
@@ -112,7 +108,10 @@ async def get_queue(
 
 
 @router.get("/stats", response_model=dict)
-async def get_queue_stats(db: Session = Depends(get_db)) -> dict:
+async def get_queue_stats(
+    db: Session = Depends(get_db),
+    _principal: Principal = Depends(require_clinician),
+) -> dict:
     """
     Aggregate queue statistics — total pending, high priority count,
     breakdown by validation_status and ablation_arm.

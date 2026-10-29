@@ -7,8 +7,8 @@ import { Activity } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(6),
+  identifier: z.string().min(3, 'Enter your username or email').max(255),
+  password: z.string().min(6, 'Password is required'),
 });
 
 type LoginForm = z.infer<typeof loginSchema>;
@@ -19,16 +19,16 @@ export function LoginPage() {
   
   const { register, handleSubmit, formState: { errors } } = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
-    defaultValues: { email: 'doctor@carepilot.ai', password: 'demo1234' }
+    defaultValues: { identifier: '', password: '' }
   });
 
-  const onSubmit = (data: LoginForm) => {
-    if (data.email === 'doctor@carepilot.ai' && data.password === 'demo1234') {
-      login();
+  const onSubmit = async (data: LoginForm) => {
+    try {
+      await login(data.identifier, data.password);
       navigate('/dashboard');
-      toast.success('Welcome back, Dr. Smith');
-    } else {
-      toast.error('Invalid credentials');
+      toast.success('Signed in to the local CarePilot demo');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Sign-in failed');
     }
   };
 
@@ -50,14 +50,14 @@ export function LoginPage() {
         <div className="bg-white py-8 px-4 shadow sm:rounded-lg sm:px-10">
           <form className="space-y-6" onSubmit={handleSubmit(onSubmit)}>
             <div>
-              <label className="block text-sm font-medium text-text-navy">Email address</label>
+              <label className="block text-sm font-medium text-text-navy">Username or email</label>
               <div className="mt-1">
                 <input
-                  {...register('email')}
-                  type="email"
+                  {...register('identifier')}
+                  type="text"
                   className="appearance-none block w-full px-3 py-2 border border-border-subtle rounded-md shadow-sm placeholder-text-muted focus:outline-none focus:ring-primary focus:border-primary sm:text-sm text-black"
                 />
-                {errors.email && <p className="mt-1 text-sm text-urgent">{errors.email.message}</p>}
+                {errors.identifier && <p className="mt-1 text-sm text-urgent">{errors.identifier.message}</p>}
               </div>
             </div>
 

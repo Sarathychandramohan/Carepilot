@@ -13,6 +13,7 @@ export interface SubmitConsultationResponse {
   ablation_config: string;
   generation_latency_ms?: number;
   faithfulness_score?: number;
+  emergency_guidance?: string | null;
 }
 
 export interface PatientConsultationView {

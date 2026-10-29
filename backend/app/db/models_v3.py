@@ -17,6 +17,7 @@ import datetime
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -26,6 +27,7 @@ from sqlalchemy import (
     Integer,
     JSON,
     String,
+    text,
     Text,
     UniqueConstraint,
 )
@@ -34,6 +36,21 @@ from sqlalchemy.orm import DeclarativeBase, relationship
 
 class Base(DeclarativeBase):
     pass
+
+
+class User(Base):
+    """Existing local demo account mapped for server-verified authentication."""
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True)
+    username = Column(String(255), nullable=False, unique=True)
+    email = Column(String(255), nullable=False, unique=True)
+    full_name = Column(String(255))
+    role = Column(String(50))
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    password_hash = Column(String(255))
+    patient_id = Column(String(36), ForeignKey("patients.id"), nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False)
 
 
 # ---------------------------------------------------------------------------
@@ -515,5 +532,89 @@ class Consultation(Base):
 
     patient  = relationship("Patient")
     eval_run = relationship("EvalRun", back_populates="consultations")
+
+
+# ---------------------------------------------------------------------------
+# Appointment recommendations (approved v1 workflow; migration NOT applied)
+# ---------------------------------------------------------------------------
+
+class Appointment(Base):
+    """
+    One clinician follow-up recommendation tied to exactly one consultation
+    (status: recommended | patient_confirmed | patient_declined | cancelled;
+    'completed' is intentionally omitted in v1 — no route produces it).
+
+    Approved design decisions (Phase 5, D1–D4):
+    - D1: proposed_start_at is TIMESTAMPTZ (absolute instant; psycopg returns
+      it as a timezone-aware UTC datetime). Audit timestamps
+      (recommended_at / patient_responded_at / created_at / updated_at) keep
+      this module's naive-UTC convention.
+    - D2: uq_appointments_consultation_id enforces one recommendation per
+      consultation (no re-recommendation after decline/cancel in v1).
+    - D3: only the creating clinician (doctor_user_id) may cancel; enforced in
+      the route, not by schema.
+    - D4: no 'completed' state.
+
+    Truthfulness boundary: a patient_confirmed row records an intention inside
+    CarePilot's portal. It is NOT an externally scheduled/clinic-booked
+    appointment, and no calendar or notification backend exists.
+    """
+
+    __tablename__ = "appointments"
+    __table_args__ = (
+        UniqueConstraint("consultation_id", name="uq_appointments_consultation_id"),
+        CheckConstraint(
+            "status IN ('recommended', 'patient_confirmed', 'patient_declined', 'cancelled')",
+            name="ck_appointments_status",
+        ),
+        CheckConstraint(
+            "proposed_start_at IS NOT NULL "
+            "OR NULLIF(BTRIM(follow_up_window), '') IS NOT NULL",
+            name="ck_appointments_time_or_window",
+        ),
+        CheckConstraint(
+            "(status IN ('patient_confirmed', 'patient_declined') "
+            "AND patient_responded_at IS NOT NULL) "
+            "OR (status NOT IN ('patient_confirmed', 'patient_declined'))",
+            name="ck_appointments_patient_response_time",
+        ),
+        Index(
+            "idx_appointments_patient_status",
+            "patient_id",
+            "status",
+            text("updated_at DESC"),
+        ),
+        Index(
+            "idx_appointments_doctor_status",
+            "doctor_user_id",
+            "status",
+            text("updated_at DESC"),
+        ),
+    )
+
+    id              = Column(String(36), primary_key=True)      # application-generated UUID string
+    patient_id      = Column(String(36), ForeignKey("patients.id"), nullable=False)
+    doctor_user_id  = Column(Integer, ForeignKey("users.id"), nullable=False)
+    consultation_id = Column(String(36), ForeignKey("consultations.id"), nullable=False)
+
+    # D1: timezone-aware proposal time (TIMESTAMPTZ in PostgreSQL)
+    proposed_start_at   = Column(DateTime(timezone=True), nullable=True)
+    follow_up_window    = Column(String(100), nullable=True)    # clinician text; never displayed as a date/time
+    status              = Column(String(30), nullable=False, default="recommended",
+                                 server_default="recommended")
+    recommendation_note = Column(Text, nullable=True)
+    patient_response_note = Column(Text, nullable=True)
+
+    # Audit timestamps — naive UTC (module convention); server defaults are a
+    # null-bypass defense for direct SQL writes, expressed in UTC so a non-UTC
+    # session TimeZone cannot write local-time naive values.
+    recommended_at       = Column(DateTime, nullable=False, default=datetime.datetime.utcnow,
+                                  server_default=text("(now() AT TIME ZONE 'UTC')"))
+    patient_responded_at = Column(DateTime, nullable=True)
+    created_at           = Column(DateTime, nullable=False, default=datetime.datetime.utcnow,
+                                  server_default=text("(now() AT TIME ZONE 'UTC')"))
+    updated_at           = Column(DateTime, nullable=False, default=datetime.datetime.utcnow,
+                                  onupdate=datetime.datetime.utcnow,
+                                  server_default=text("(now() AT TIME ZONE 'UTC')"))
 
 

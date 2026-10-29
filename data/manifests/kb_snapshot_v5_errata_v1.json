@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "erratum_id": "kb-v5-count-and-provenance-20261029",
+  "status": "operational_erratum",
+  "created_at": "2026-10-29T00:00:00Z",
+  "applies_to": {
+    "path": "data/manifests/kb_snapshot_v5.json",
+    "snapshot_id": "v5",
+    "version_note": "Snapshot v5.1 with incremental addition of Alendronate Sodium and Etonogestrel (Nexplanon).",
+    "sha256": "04227833c5699492261d04a15ac2c5de652f7914a992caf29d2223a92bb31683",
+    "frozen_file_remains_unchanged": true
+  },
+  "corrections": [
+    {
+      "field": "$.total_chunks",
+      "historical_value": 9327,
+      "authoritative_logical_value": 10074,
+      "reason": "The frozen file's 1,045 document chunk_count values sum to 10,074; its bm25_chunks field is 10,074; isolated Phase 3 verification found 10,074 unique IDs in both BM25 and carepilot_kb_v5 with exact set equality."
+    }
+  ],
+  "verified_logical_state": {
+    "documents": 1045,
+    "chunks": 10074,
+    "bm25_chroma_chunk_id_sets_equal": true,
+    "missing_ids": 0,
+    "extra_ids": 0,
+    "duplicate_bm25_ids": 0,
+    "duplicate_chroma_ids": 0,
+    "observed_embedding_dimensions": [384],
+    "verification_scope": "isolated copies outside the active project data directory"
+  },
+  "artifact_hashes": {
+    "bm25_index_v5": {
+      "sha256": "1e6c4569754f565e6128a0969d0f19a2b87c5156fe28f457299d08c21053e333",
+      "status": "matches_frozen_record"
+    },
+    "chroma_sqlite": {
+      "historical_frozen_sha256": "4dd7e17a717f816ec4a49ace4fc7edf353a1abfb460610f0e22c875a95c15a3a",
+      "phase_3_observed_source_sha256": "7f050a6ef7ff2530ac866c3e91b70d34f1280fb2c907b16f2665851c8e4da8fa",
+      "binary_identity_matches_historical_freeze": false,
+      "logical_corpus_compatibility_verified": true,
+      "interpretation": "The current Chroma SQLite binary is not byte-identical to the historical frozen artifact. Exact logical ID compatibility does not establish historical binary identity."
+    }
+  },
+  "embedding_provenance": {
+    "configured_identity": "BAAI/bge-small-en-v1.5",
+    "observed_vector_dimension": 384,
+    "model_identity_recorded_in_carepilot_kb_v5_metadata": false,
+    "exact_build_revision_verified": false,
+    "complete_local_model_hash_inventory_verified": false,
+    "limitation": "Model identity and dimension are consistent with static metadata, but the exact local model revision and files used to build the vectors are not proven."
+  },
+  "governance": {
+    "historical_files_are_superseded": false,
+    "kb_retrieval_authorized": false,
+    "kb_retrieval_enabled": false,
+    "notes": "This sidecar records corrected operational interpretation without rewriting frozen evaluation evidence or artifact hashes."
+  }
+}

@@ -73,6 +73,14 @@ Copy-Item "E:\CarePilotAI_Transfer\04_CONFIG_AND_ENV\.env" -Destination "D:\Care
 Get-FileHash "E:\CarePilotAI_Transfer\01_DATABASE\carepilot_v3_backup.dump" -Algorithm SHA256
 ```
 
+Before using the KB artifacts, review
+`docs/KB_ARTIFACT_PROVENANCE_AND_ERRATA.md` and
+`data/manifests/kb_snapshot_v5_errata_v1.json`. The authoritative logical state
+is 1,045 documents and 10,074 chunks, but the currently observed Chroma SQLite
+binary is not byte-identical to the historical frozen artifact. Keep KB
+retrieval disabled until the local embedding snapshot and isolated artifacts
+pass the separately authorized offline preflight.
+
 ---
 
 ## C. Prerequisites

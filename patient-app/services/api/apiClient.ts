@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const DEFAULT_URL = Platform.OS === 'android' ? 'http://10.0.2.2:8000' : 'http://localhost:8000';
 export const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || DEFAULT_URL;
@@ -19,6 +20,16 @@ export class ApiError extends Error {
   }
 }
 
+// Registered by store/authStore so an authenticated 401 (e.g. an expired
+// token) clears the persisted session; unauthenticated requests (failed
+// logins) are not affected.
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler;
+}
+
 async function request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
   const { params, headers, ...customConfig } = options;
 
@@ -36,10 +47,9 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
     }
   }
 
-  const defaultHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'X-User-Role': 'patient',
-  };
+  const defaultHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+  const token = await AsyncStorage.getItem('carepilot:access-token');
+  if (token) defaultHeaders.Authorization = `Bearer ${token}`;
 
   const response = await fetch(url, {
     ...customConfig,
@@ -55,6 +65,9 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
       errorData = await response.json();
     } catch {
       errorData = await response.text();
+    }
+    if (response.status === 401 && 'Authorization' in defaultHeaders && unauthorizedHandler) {
+      unauthorizedHandler();
     }
     const message = (errorData && (errorData.detail || errorData.message)) || `HTTP ${response.status}`;
     throw new ApiError(response.status, message, errorData);

@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 @dataclass
 class EHRChunk:
     stable_eid: str          # citation key: "ehr:lab:456"
-    source_type: str         # "lab_result" | "condition" | "prescription" | "encounter"
+    source_type: str         # lab_result | condition | prescription | encounter | allergy | procedure | care_plan | immunization
     label: str               # "Serum Creatinine"
     display_value: str       # "1.4 mg/dL (↑ above normal 0.6–1.2)"
     date_str: str            # "2023-08-10"
@@ -254,6 +254,89 @@ def retrieve_ehr(
                 is_abnormal=False,
                 is_outlier=False,
                 outlier_annotation=None,
+                raw=dict(row._mapping),
+            ))
+
+    # ── Allergies (relevant to medication and symptom questions) ─────────────
+    if any(it in ("medication_query", "symptom_report", "general_health_info") for it in active_intents):
+        rows = db.execute(
+            text("""
+                SELECT id, stable_eid, description, start_date, stop_date,
+                       reaction1_description, reaction1_severity
+                FROM allergies
+                WHERE patient_id = :pid
+                ORDER BY start_date DESC NULLS LAST
+                LIMIT :k
+            """),
+            {"pid": patient_id, "k": k},
+        ).fetchall()
+        for row in rows:
+            reaction = row.reaction1_description or "Reaction details unavailable"
+            if row.reaction1_severity:
+                reaction += f" ({row.reaction1_severity})"
+            chunks.append(EHRChunk(
+                stable_eid=row.stable_eid or f"ehr:allergy:{row.id}",
+                source_type="allergy",
+                label=row.description or "Allergy description unavailable",
+                display_value=reaction,
+                date_str=str(row.start_date)[:10] if row.start_date else "unknown",
+                is_abnormal=False, is_outlier=False, outlier_annotation=None,
+                raw=dict(row._mapping),
+            ))
+
+    # ── Recent procedures and care plans ─────────────────────────────────────
+    if any(it in ("symptom_report", "general_health_info", "followup_appointment") for it in active_intents):
+        rows = db.execute(
+            text("""
+                SELECT id, stable_eid, description, start_time, reason_description
+                FROM procedures WHERE patient_id = :pid
+                ORDER BY start_time DESC NULLS LAST LIMIT :k
+            """), {"pid": patient_id, "k": k}
+        ).fetchall()
+        for row in rows:
+            chunks.append(EHRChunk(
+                stable_eid=row.stable_eid or f"ehr:procedure:{row.id}",
+                source_type="procedure", label=row.description or "Procedure description unavailable",
+                display_value=row.reason_description or "Reason unavailable",
+                date_str=str(row.start_time)[:10] if row.start_time else "unknown",
+                is_abnormal=False, is_outlier=False, outlier_annotation=None,
+                raw=dict(row._mapping),
+            ))
+
+        rows = db.execute(
+            text("""
+                SELECT id, stable_eid, description, start_date, stop_date, reason_description
+                FROM care_plans WHERE patient_id = :pid
+                ORDER BY start_date DESC NULLS LAST LIMIT :k
+            """), {"pid": patient_id, "k": k}
+        ).fetchall()
+        for row in rows:
+            status = "active" if row.stop_date is None else f"ended {row.stop_date}"
+            chunks.append(EHRChunk(
+                stable_eid=row.stable_eid or f"ehr:care_plan:{row.id}",
+                source_type="care_plan", label=row.description or "Care plan description unavailable",
+                display_value=status,
+                date_str=str(row.start_date)[:10] if row.start_date else "unknown",
+                is_abnormal=False, is_outlier=False, outlier_annotation=None,
+                raw=dict(row._mapping),
+            ))
+
+    # Immunizations are useful for general-information and follow-up queries.
+    if any(it in ("general_health_info", "followup_appointment") for it in active_intents):
+        rows = db.execute(
+            text("""
+                SELECT id, stable_eid, description, administered_at
+                FROM immunizations WHERE patient_id = :pid
+                ORDER BY administered_at DESC NULLS LAST LIMIT :k
+            """), {"pid": patient_id, "k": k}
+        ).fetchall()
+        for row in rows:
+            chunks.append(EHRChunk(
+                stable_eid=row.stable_eid or f"ehr:immunization:{row.id}",
+                source_type="immunization", label=row.description or "Immunization description unavailable",
+                display_value="Documented administration",
+                date_str=str(row.administered_at)[:10] if row.administered_at else "unknown",
+                is_abnormal=False, is_outlier=False, outlier_annotation=None,
                 raw=dict(row._mapping),
             ))
 

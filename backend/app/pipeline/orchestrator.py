@@ -68,20 +68,26 @@ def _get_patient_context(patient_id: str, db: Session) -> dict:
     row = db.execute(
         text("""
             SELECT first_name, last_name, birth_date,
-                   (SELECT STRING_AGG(description, ', ') FROM conditions
-                    WHERE patient_id = p.id AND stop_date IS NULL LIMIT 5) AS conditions,
-                   (SELECT STRING_AGG(description, ', ') FROM prescriptions
-                    WHERE patient_id = p.id AND stop_date IS NULL LIMIT 5) AS medications
+                   (SELECT STRING_AGG(description, ', ') FROM (
+                        SELECT description FROM conditions
+                        WHERE patient_id = p.id AND stop_date IS NULL
+                        ORDER BY start_date DESC NULLS LAST LIMIT 5
+                    ) recent_conditions) AS conditions,
+                   (SELECT STRING_AGG(description, ', ') FROM (
+                        SELECT description FROM prescriptions
+                        WHERE patient_id = p.id AND stop_date IS NULL
+                        ORDER BY start_date DESC NULLS LAST LIMIT 5
+                    ) recent_prescriptions) AS medications
             FROM patients p WHERE p.id = :pid
         """),
         {"pid": patient_id},
     ).fetchone()
 
     if not row:
-        return {"first_name": "Patient", "age": "unknown",
-                "conditions": "unknown", "medications": "unknown"}
+        return {"first_name": "Patient", "age": "unavailable",
+                "conditions": "unavailable", "medications": "unavailable"}
 
-    age = "unknown"
+    age = "unavailable"
     if row.birth_date:
         today = datetime.date.today()
         age = str(
@@ -92,8 +98,8 @@ def _get_patient_context(patient_id: str, db: Session) -> dict:
     return {
         "first_name": row.first_name or "Patient",
         "age": age,
-        "conditions": row.conditions or "None on record",
-        "medications": row.medications or "None on record",
+        "conditions": row.conditions or "unavailable (no records returned)",
+        "medications": row.medications or "unavailable (no records returned)",
     }
 
 
@@ -178,51 +184,64 @@ def run_pipeline(
         created_at=now,
         updated_at=now,
     )
+    db.add(consultation)
+    db.flush()
 
 
     # ── B2: Red-flag check ────────────────────────────────────────────────────
-    redflag = evaluate_red_flags(query_text)
+    try:
+        redflag = evaluate_red_flags(query_text)
+    except Exception:
+        # Fail closed if the deterministic safety gate itself is unavailable.
+        consultation.urgency_final = "urgent"
+        consultation.is_high_priority = True
+        return _finalize_manual_required(consultation, "redflag_check_failed", db)
     consultation.redflag_hit_type = redflag.get("hit_type", "none")
     consultation.redflag_category = redflag.get("primary_category")
     consultation.redflag_soft_hits = redflag.get("soft_hits", [])
     consultation.is_red_flag_override = redflag.get("has_firm_hit", False)
 
-    # ── B2: Normalization ─────────────────────────────────────────────────────
-    norm = normalize_query_concepts(query_text)
-    consultation.normalized_query = query_text
-    consultation.normalization_trace = norm.get("resolved_concepts", [])
-
-    # ── B2: Intent classification — ALWAYS runs in every arm (C11) ───────────
-    intent_result = classify_intent(query_text)
-    consultation.intent = intent_result["intent"]
-    consultation.intent_prob = intent_result["intent_confidence"]
-    consultation.intent_probs_json = intent_result["intent_probs"]
-
-    # ── Emergency gate (firm red-flag) ────────────────────────────────────────
-    # Invariant I1 / I3: Run firm red-flag/emergency gate BEFORE unsupported-route gate.
-    # An out-of-scope/unsupported message with a firm hit MUST still get the emergency path and urgency_final = urgent.
+    # Firm red flags take precedence over every model or service dependency.
     if redflag.get("has_firm_hit"):
         consultation.urgency_final = "urgent"
         consultation.urgency_agreement = "redflag_upgraded"
-        db.add(consultation)
-        db.flush()
         return _finalize_emergency(consultation, redflag, db)
+
+    # ── B2: Normalization ─────────────────────────────────────────────────────
+    try:
+        norm = normalize_query_concepts(query_text)
+    except Exception:
+        return _finalize_manual_required(consultation, "normalization_failed", db)
+    consultation.normalized_query = norm.get("normalized_text", query_text.strip())
+    consultation.normalization_trace = norm.get("resolved_concepts", [])
+
+    # ── B2: Intent classification — ALWAYS runs in every arm (C11) ───────────
+    try:
+        intent_result = classify_intent(query_text)
+    except Exception:
+        return _finalize_manual_required(consultation, "intent_classification_failed", db)
+    consultation.intent = intent_result["intent"]
+    consultation.intent_prob = intent_result["intent_confidence"]
+    consultation.intent_probs_json = intent_result["intent_probs"]
 
     # Unsupported-route safety gate — runs in every arm (firm red-flag checked prior)
     if intent_result["route"] == "unsupported":
         consultation.urgency_final = "routine"
         consultation.urgency_agreement = "agree"
-        db.add(consultation)
-        db.flush()
         return _finalize_manual_required(consultation, "unsupported_intent", db)
 
     # ── B2: Urgency classification — SKIPPED in no_classifier arm (C11) ──────
     urgency_final: str | None = None
 
     if ablation_config != "no_classifier":
-        urgency_result = classify_urgency(
-            query_text, embedding=intent_result["embedding"]
-        )
+        try:
+            urgency_result = classify_urgency(
+                query_text, embedding=intent_result["embedding"]
+            )
+        except Exception:
+            return _finalize_manual_required(consultation, "urgency_classification_failed", db)
+        if urgency_result.get("urgency_classifier") not in {"routine", "soon", "urgent"}:
+            return _finalize_manual_required(consultation, "unknown_urgency_class", db)
         consultation.urgency = urgency_result["urgency_classifier"]
         consultation.urgency_score = urgency_result["urgency_score"]
         consultation.urgency_probs_json = urgency_result["urgency_probs"]
@@ -243,19 +262,30 @@ def run_pipeline(
         ehr_chunks: list[EHRChunk] = []
         consultation.retrieval_config = "kb_only"
     else:
-        ehr_chunks = retrieve_ehr(
-            patient_id=patient_id,
-            normalized_concepts=resolved_concepts,
-            intent=consultation.intent,
-            db=db,
-            secondary_intent=intent_result.get("secondary_intent"),
-            is_dual_intent=intent_result.get("is_dual_intent", False),
-        )
+        try:
+            ehr_chunks = retrieve_ehr(
+                patient_id=patient_id,
+                normalized_concepts=resolved_concepts,
+                intent=consultation.intent,
+                db=db,
+                secondary_intent=intent_result.get("secondary_intent"),
+                is_dual_intent=intent_result.get("is_dual_intent", False),
+            )
+        except Exception:
+            return _finalize_manual_required(consultation, "ehr_retrieval_failed", db)
         consultation.retrieval_config = (
             "unified_ehr_kb" if ablation_config == "unified_context" else "ehr_and_kb"
         )
 
-    kb_chunks: list[KBChunk] = retrieve_kb(query_text, resolved_concepts)
+    consultation.ehr_chunks_json = [c.to_dict() for c in ehr_chunks]
+
+    from backend.app.core.settings import settings
+    if not settings.kb_retrieval_enabled:
+        return _finalize_manual_required(consultation, "kb_artifact_unverified", db)
+    try:
+        kb_chunks: list[KBChunk] = retrieve_kb(query_text, resolved_concepts)
+    except Exception:
+        return _finalize_manual_required(consultation, "kb_retrieval_failed", db)
 
     # Log retrieval trace
     consultation.ehr_chunks_json = [c.to_dict() for c in ehr_chunks]
@@ -275,34 +305,39 @@ def run_pipeline(
     consultation.missing_context_flag = d17["missing_context"]
 
     if d17["manual_required"]:
-        db.add(consultation)
-        db.flush()
         return _finalize_manual_required(consultation, d17["reason"], db)
 
     # ── B4: Edit memory (D6) ──────────────────────────────────────────────────
     edit_memory_records: list[dict] = []
     consultation.edit_memory_used = edit_memory
     if edit_memory:
-        edit_memory_records = load_edit_memory(patient_id, db)
+        try:
+            edit_memory_records = load_edit_memory(patient_id, db)
+        except Exception:
+            return _finalize_manual_required(consultation, "edit_memory_failed", db)
         consultation.edit_memory_json = edit_memory_records or None
 
     # ── B4: LLM draft generation ──────────────────────────────────────────────
-    patient_ctx = _get_patient_context(patient_id, db)
-    draft = generate_draft(
-        patient=patient_ctx,
-        ehr_chunks=ehr_chunks,
-        kb_chunks=kb_chunks,
-        query_text=query_text,
-        intent=consultation.intent,
-        urgency_final=urgency_final,
-        ablation_config=ablation_config,
-        edit_memory_records=edit_memory_records,
-    )
+    try:
+        patient_ctx = _get_patient_context(patient_id, db)
+    except Exception:
+        return _finalize_manual_required(consultation, "patient_context_failed", db)
+    try:
+        draft = generate_draft(
+            patient=patient_ctx,
+            ehr_chunks=ehr_chunks,
+            kb_chunks=kb_chunks,
+            query_text=query_text,
+            intent=consultation.intent,
+            urgency_final=urgency_final,
+            ablation_config=ablation_config,
+            edit_memory_records=edit_memory_records,
+        )
+    except Exception:
+        return _finalize_manual_required(consultation, "generation_service_failed", db)
 
     if draft is None:
         # JSON parse failed on both attempts
-        db.add(consultation)
-        db.flush()
         return _finalize_manual_required(consultation, "generation_parse_failed", db)
 
     consultation.ai_draft_json = draft.to_dict()
@@ -313,17 +348,21 @@ def run_pipeline(
     # Resolve urgency_final for no_classifier arm
     if ablation_config == "no_classifier" and urgency_final is None:
         urgency_final = draft.urgency_assessment
+        if urgency_final not in {"routine", "soon", "urgent"}:
+            return _finalize_manual_required(consultation, "unknown_urgency_class", db)
     consultation.urgency_final = urgency_final or "routine"
 
     # ── B5: Faithfulness validation ───────────────────────────────────────────
-    from backend.app.core.settings import settings
-    validation = validate_draft(
-        draft, ehr_chunks, kb_chunks,
-        coverage_threshold=settings.faithfulness_threshold,
-        nli_pass_threshold=settings.nli_pass_threshold,
-        nli_warn_threshold=settings.nli_warn_threshold,
-        contradiction_ceiling=settings.contradiction_ceiling,
-    )
+    try:
+        validation = validate_draft(
+            draft, ehr_chunks, kb_chunks,
+            coverage_threshold=settings.faithfulness_threshold,
+            nli_pass_threshold=settings.nli_pass_threshold,
+            nli_warn_threshold=settings.nli_warn_threshold,
+            contradiction_ceiling=settings.contradiction_ceiling,
+        )
+    except Exception:
+        return _finalize_manual_required(consultation, "validation_service_failed", db)
 
     consultation.faithfulness_score = validation.citation_coverage
     consultation.faithfulness_details = {"per_sentence": validation.per_sentence}
@@ -333,8 +372,6 @@ def run_pipeline(
     consultation.has_outlier_only_sentence = validation.has_outlier_only_sentence
 
     if validation.validation_status == "manual_required":
-        db.add(consultation)
-        db.flush()
         return _finalize_manual_required(consultation, "validation_failed", db)
 
     # ── B6: Doctor queue dispatch ─────────────────────────────────────────────

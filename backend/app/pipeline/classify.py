@@ -18,13 +18,20 @@ Routing Policy:
 from __future__ import annotations
 
 import math
-import pickle
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from numpy import ndarray
-from sentence_transformers import SentenceTransformer
+
+from backend.app.core.offline_artifacts import (
+    ArtifactIntegrityError,
+    load_artifact_manifest,
+    load_verified_pickle,
+    verify_classifier_artifacts,
+    verify_model_snapshot,
+)
+from backend.app.core.settings import settings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MODELS_DIR = PROJECT_ROOT / "models"
@@ -54,39 +61,79 @@ _INTENT_DATA = None
 _URGENCY_DATA = None
 
 
-def get_embedder() -> SentenceTransformer:
+def get_embedder():
     global _EMBEDDER
     if _EMBEDDER is None:
+        model_path = verify_model_snapshot(
+            "embedding",
+            configured_path=settings.embedding_model_path,
+            configured_identity=settings.embedding_model,
+            configured_revision=settings.embedding_model_revision,
+            configured_dimension=settings.embedding_dimension,
+        )
+        from sentence_transformers import SentenceTransformer
+
         try:
-            _EMBEDDER = SentenceTransformer(EMBEDDING_MODEL_NAME, local_files_only=True)
-        except Exception:
-            _EMBEDDER = SentenceTransformer(EMBEDDING_MODEL_NAME)
+            candidate = SentenceTransformer(str(model_path), local_files_only=True)
+        except Exception as exc:
+            raise ArtifactIntegrityError(
+                "Approved local embedding snapshot could not be loaded"
+            ) from exc
+        try:
+            actual_dimension = candidate.get_sentence_embedding_dimension()
+        except Exception as exc:
+            raise ArtifactIntegrityError("Embedding model dimension could not be verified") from exc
+        if actual_dimension != settings.embedding_dimension:
+            raise ArtifactIntegrityError("Embedding model dimension is incompatible")
+        _EMBEDDER = candidate
     return _EMBEDDER
+
+
+def _validate_classifier_artifact(data: Any, kind: str) -> None:
+    manifest = load_artifact_manifest()
+    spec = manifest["classifiers"]
+    if not isinstance(data, dict):
+        raise ArtifactIntegrityError(f"Malformed {kind} classifier artifact")
+    model = data.get("model")
+    classes = data.get("classes")
+    if model is None or not hasattr(model, "predict_proba") or not isinstance(classes, (list, tuple, np.ndarray)):
+        raise ArtifactIntegrityError(f"Malformed {kind} classifier artifact")
+    class_list = [str(value) for value in classes]
+    expected_classes = spec[f"{kind}_classes"]
+    if set(class_list) != set(expected_classes) or len(class_list) != len(expected_classes):
+        raise ArtifactIntegrityError(f"{kind.capitalize()} classifier classes are incompatible")
+    model_classes = getattr(model, "classes_", None)
+    if model_classes is not None and [str(value) for value in model_classes] != class_list:
+        raise ArtifactIntegrityError(f"{kind.capitalize()} classifier class order is inconsistent")
+    model_dimension = getattr(model, "n_features_in_", None)
+    if model_dimension is not None and int(model_dimension) != spec["embedding_dimension"]:
+        raise ArtifactIntegrityError(f"{kind.capitalize()} classifier dimension is incompatible")
+
+
+def _load_classifier_artifact(path: Path, kind: str):
+    # Verify all three approved classifier-related files before deserializing
+    # either pickle. Then re-hash the exact stream passed to pickle.load.
+    verified = verify_classifier_artifacts()
+    resolved_path = path.resolve(strict=True)
+    expected_hash = verified.get(resolved_path)
+    if expected_hash is None:
+        raise ArtifactIntegrityError(f"{kind.capitalize()} classifier path is not approved")
+    data = load_verified_pickle(resolved_path, expected_hash)
+    _validate_classifier_artifact(data, kind)
+    return data
 
 
 def load_intent_model():
     global _INTENT_DATA
     if _INTENT_DATA is None:
-        if not INTENT_MODEL_PATH.exists():
-            raise FileNotFoundError(
-                f"Intent model not found at {INTENT_MODEL_PATH}. "
-                "Run train_classifiers.py first."
-            )
-        with open(INTENT_MODEL_PATH, "rb") as f:
-            _INTENT_DATA = pickle.load(f)
+        _INTENT_DATA = _load_classifier_artifact(INTENT_MODEL_PATH, "intent")
     return _INTENT_DATA
 
 
 def load_urgency_model():
     global _URGENCY_DATA
     if _URGENCY_DATA is None:
-        if not URGENCY_MODEL_PATH.exists():
-            raise FileNotFoundError(
-                f"Urgency model not found at {URGENCY_MODEL_PATH}. "
-                "Run train_classifiers.py first."
-            )
-        with open(URGENCY_MODEL_PATH, "rb") as f:
-            _URGENCY_DATA = pickle.load(f)
+        _URGENCY_DATA = _load_classifier_artifact(URGENCY_MODEL_PATH, "urgency")
     return _URGENCY_DATA
 
 

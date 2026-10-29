@@ -95,6 +95,9 @@ def normalize_query_concepts(query_text: str) -> dict[str, Any]:
     }
     """
     text = query_text.strip()
+    # Preserve meaning: normalization currently standardizes whitespace while
+    # canonical concepts are recorded separately in resolved_concepts.
+    normalized_text = re.sub(r"\s+", " ", text)
     resolved_concepts = []
 
     for item in CONCEPT_DICTIONARY:
@@ -121,6 +124,7 @@ def normalize_query_concepts(query_text: str) -> dict[str, Any]:
 
     return {
         "raw_query": text,
+        "normalized_text": normalized_text,
         "resolved_concepts": resolved_concepts,
         "temporal_tags": temporal_tags,
         "has_negated_concepts": any(c["is_negated"] for c in resolved_concepts),

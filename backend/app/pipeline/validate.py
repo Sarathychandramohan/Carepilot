@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from backend.app.core.offline_artifacts import ArtifactIntegrityError, verify_model_snapshot
+from backend.app.core.settings import settings
 from backend.app.pipeline.retrieve_ehr import EHRChunk
 from backend.app.pipeline.retrieve_kb import KBChunk
 from backend.app.pipeline.generate import GeneratedDraft
@@ -39,11 +41,18 @@ _NLI_MODEL = None
 def _get_nli_model():
     global _NLI_MODEL
     if _NLI_MODEL is None:
+        model_path = verify_model_snapshot(
+            "nli",
+            configured_path=settings.nli_model_path,
+            configured_identity=settings.nli_model,
+            configured_revision=settings.nli_model_revision,
+        )
         from sentence_transformers import CrossEncoder
+
         try:
-            _NLI_MODEL = CrossEncoder("cross-encoder/nli-deberta-v3-small", local_files_only=True)
-        except Exception:
-            _NLI_MODEL = CrossEncoder("cross-encoder/nli-deberta-v3-small")
+            _NLI_MODEL = CrossEncoder(str(model_path), local_files_only=True)
+        except Exception as exc:
+            raise ArtifactIntegrityError("Approved local NLI snapshot could not be loaded") from exc
     return _NLI_MODEL
 
 

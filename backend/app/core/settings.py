@@ -32,6 +32,24 @@ class Settings(BaseSettings):
     chroma_collection: str = "carepilot_kb_v5"
     bm25_index_path: str = "D:/CarePilotAI/rag_knowledge/bm25_index_v5.pkl"
     embedding_model: str = "BAAI/bge-small-en-v1.5"
+    embedding_model_revision: str = "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
+    # Phase 7 approved absolute local snapshot. Environment overrides must point
+    # to the same manifest-approved snapshot or metadata preflight fails closed.
+    embedding_model_path: str = (
+        "C:/Users/SARATHY/.cache/huggingface/hub/"
+        "models--BAAI--bge-small-en-v1.5/snapshots/"
+        "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
+    )
+    embedding_dimension: int = 384
+
+    # ── NLI — pinned local snapshot (Pillar B B5) ────────────────────────────
+    nli_model: str = "cross-encoder/nli-deberta-v3-small"
+    nli_model_revision: str = "fa2804872c3b4bd748f38c0185cc85775361e735"
+    nli_model_path: str = (
+        "C:/Users/SARATHY/.cache/huggingface/hub/"
+        "models--cross-encoder--nli-deberta-v3-small/snapshots/"
+        "fa2804872c3b4bd748f38c0185cc85775361e735"
+    )
 
     # ── LLM — Local (Pillar B) ────────────────────────────────────────────────
     llm_local_model_path: str = "D:/CarePilotAI/models/qwen-4b-q4.gguf"
@@ -61,6 +79,18 @@ class Settings(BaseSettings):
     backend_port: int = 8000
     cors_origins: str = "http://localhost:5173,http://localhost:8081"
 
+    # ── Local demo authentication ────────────────────────────────────────────
+    # Configure a random value of at least 32 characters in backend/.env.
+    # This is intentionally a local research-prototype identity mechanism, not
+    # a replacement for production IAM.
+    auth_secret_key: str = ""
+    auth_token_ttl_minutes: int = 60
+    auth_token_issuer: str = "carepilot-local"
+
+    # Fail closed while the canonical Chroma artifact remains unresolved.
+    # Enabling this requires a separately approved, verified artifact.
+    kb_retrieval_enabled: bool = False
+
     @property
     def db_url(self) -> str:
         if self.database_url:
@@ -77,7 +107,10 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins_list(self) -> list[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",")]
+        origins = [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        # Wildcard origins are incompatible with authenticated CORS; fail closed
+        # rather than silently allowing any origin with credentials.
+        return [origin for origin in origins if origin != "*"]
 
     class Config:
         env_file = str(ENV_FILE)

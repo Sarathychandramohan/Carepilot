@@ -72,6 +72,12 @@ export interface BackendConsultationDetail {
     llm_model?: string;
     generation_latency_ms?: number;
   } | null;
+  ehr_chunks?: Array<{ stable_eid: string; source_type: string; label: string; display_value: string; date_str: string; is_outlier: boolean }>;
+  kb_chunks?: Array<{ chunk_id: string; doc_id: string; source_name: string; source_url: string; title: string; text: string }>;
+  patient_ehr_mismatch_flag?: boolean;
+  missing_context_flag?: boolean;
+  skip_reason?: string;
+  faithfulness_details?: { per_sentence?: Array<Record<string, unknown>> };
   faithfulness_score?: number;
   citation_entailment_score?: number;
   ablation_arm?: string;

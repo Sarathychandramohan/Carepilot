@@ -1,7 +1,6 @@
-import { View, Text, ScrollView, TextInput, TouchableOpacity, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, Text, ScrollView, TextInput, TouchableOpacity, KeyboardAvoidingView, Platform, Alert } from 'react-native';
 import { useState } from 'react';
 import { useAuthStore } from '../../../store/authStore';
-import { useMockWorkflow } from '../../../services/mock/mockWorkflow';
 import { consultationApi } from '../../../services/api/consultationApi';
 import { useRouter } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
@@ -11,28 +10,25 @@ export default function ChatScreen() {
   const [query, setQuery] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const user = useAuthStore(s => s.user);
-  const submitConsultation = useMockWorkflow(s => s.submitConsultation);
   const router = useRouter();
 
   const handleSend = async () => {
     if (!query.trim() || !user || isSubmitting) return;
     setIsSubmitting(true);
     
-    let consultationId: string | null = null;
     try {
       const res = await consultationApi.submitConsultation(user.id, query.trim());
-      if (res && res.consultation_id) {
-        consultationId = res.consultation_id;
+      if (!res?.consultation_id) throw new Error('Consultation was not saved');
+      if (res.is_red_flag_override && res.emergency_guidance) {
+        Alert.alert('Emergency guidance', res.emergency_guidance);
       }
+      setQuery('');
+      router.push(`/(tabs)/chat/${res.consultation_id}` as any);
     } catch (err) {
-      console.warn('Backend consult API call failed, falling back to local workflow:', err);
+      Alert.alert('Request not saved', err instanceof Error ? err.message : 'The consultation service is unavailable.');
+    } finally {
+      setIsSubmitting(false);
     }
-
-    const localId = await submitConsultation(query.trim(), user.id, `${user.firstName} ${user.lastName}`);
-    const targetId = consultationId || localId;
-    setQuery('');
-    setIsSubmitting(false);
-    router.push(`/(tabs)/chat/${targetId}` as any);
   };
 
   return (

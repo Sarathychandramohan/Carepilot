@@ -3,8 +3,8 @@ import { View, Text, TextInput, TouchableOpacity, Alert } from 'react-native';
 import { useAuthStore } from '../../store/authStore';
 
 export default function LoginScreen() {
-  const [email, setEmail] = useState('patient@carepilot.ai');
-  const [password, setPassword] = useState('demo1234');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const login = useAuthStore(s => s.login);
 
   const handleLogin = async () => {

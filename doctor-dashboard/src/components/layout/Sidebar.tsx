@@ -1,18 +1,19 @@
 import { NavLink } from 'react-router-dom';
 import { LayoutDashboard, Inbox, Users, Calendar, BarChart2, Bell, Settings, LogOut, Activity } from 'lucide-react';
 import { useAuthStore } from '../../services/authStore';
-import { useWorkflowStore } from '../../services/mock/mockWorkflow';
+import { useEffect, useState } from 'react';
+import { consultationApi } from '../../services/api/consultationApi';
 import { cn } from '../../utils/cn';
 
 export function Sidebar() {
   const logout = useAuthStore(state => state.logout);
   const user = useAuthStore(state => state.user);
-  const consultations = useWorkflowStore(state => state.consultations);
-  const pendingCount = consultations.filter(c => c.status === 'doctor_review').length;
+  const [pendingCount, setPendingCount] = useState<number | null>(null);
+  useEffect(() => { consultationApi.getQueueStats().then(stats => setPendingCount(stats.total_pending)).catch(() => setPendingCount(null)); }, []);
 
   const navItems = [
     { icon: LayoutDashboard, label: 'Dashboard', to: '/dashboard' },
-    { icon: Inbox, label: 'Review Queue', to: '/reviews', badge: pendingCount },
+    { icon: Inbox, label: 'Review Queue', to: '/reviews', badge: pendingCount ?? undefined },
     { icon: Users, label: 'Patients', to: '/patients' },
     { icon: Calendar, label: 'Appointments', to: '/appointments' },
     { icon: BarChart2, label: 'Analytics', to: '/analytics' },

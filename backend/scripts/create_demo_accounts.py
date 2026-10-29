@@ -13,6 +13,7 @@ Passwords:
 from __future__ import annotations
 
 import hashlib
+import getpass
 import json
 import os
 import secrets
@@ -45,8 +46,13 @@ def main():
             env[k.strip()] = v.strip().strip('"').strip("'")
     dsn = env["DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://")
 
-    # Get demo password from env or default secure phrase
-    demo_password = os.environ.get("DEMO_PASSWORD", "CarePilot2026!DemoPass")
+    # Never embed or print a reusable demo credential in source. Automation may
+    # provide DEMO_PASSWORD; interactive provisioning prompts securely.
+    demo_password = os.environ.get("DEMO_PASSWORD") or getpass.getpass(
+        "Demo account password (minimum 12 characters): "
+    )
+    if len(demo_password) < 12:
+        raise ValueError("DEMO_PASSWORD must contain at least 12 characters")
 
     # Load 5 alive patients from complex_patients.json
     with open(COMPLEX_PATIENTS_PATH, "r", encoding="utf-8") as f:

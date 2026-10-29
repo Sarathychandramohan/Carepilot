@@ -117,6 +117,11 @@ The following artifacts are excluded from Git to prevent repository bloat, secre
 - **Integrity Check**:
   - Run `python -m backend.scripts.inspect_pillar_a kb`.
   - Must report: 1,045 documents, 10,074 chunks in collection `carepilot_kb_v5`.
+- **Provenance note**: Read `docs/KB_ARTIFACT_PROVENANCE_AND_ERRATA.md` and
+  `data/manifests/kb_snapshot_v5_errata_v1.json`. The current logical corpus was
+  verified at 10,074 chunks, but the observed Chroma SQLite binary hash differs
+  from the historical frozen hash. Do not rewrite the frozen evidence or enable
+  retrieval solely from the logical-count check.
 
 ### C. BM25 Index (`bm25_index_v5.pkl`)
 - **Reason for Exclusion**: Serialized Python pickle index (14.8 MB).

@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 from backend.app.pipeline.orchestrator import run_pipeline
 from backend.app.pipeline.generate import GeneratedDraft, DraftSentence
 from backend.app.pipeline.validate import ValidationResult
+from backend.app.core.settings import settings
 
 
 class TestPipelineSkipReasons(unittest.TestCase):
@@ -24,6 +25,11 @@ class TestPipelineSkipReasons(unittest.TestCase):
         self.mock_db = MagicMock()
         # Mock patient context query
         self.mock_db.execute.return_value.fetchone.return_value = None
+        # These are isolated pipeline unit tests with retrieve_kb patched below;
+        # explicitly opt into that mock path without touching active Chroma.
+        kb_gate = patch.object(settings, "kb_retrieval_enabled", True)
+        kb_gate.start()
+        self.addCleanup(kb_gate.stop)
 
     @patch("backend.app.pipeline.orchestrator.evaluate_red_flags")
     def test_skip_reason_emergency(self, mock_rf):

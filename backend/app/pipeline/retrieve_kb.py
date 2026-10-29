@@ -108,12 +108,34 @@ class KBChunk:
 def _get_embedder():
     global _EMBEDDER
     if _EMBEDDER is None:
-        from sentence_transformers import SentenceTransformer
         from backend.app.core.settings import settings
+
+        configured_path = (settings.embedding_model_path or "").strip()
+        if not configured_path:
+            raise RuntimeError("Local embedding model snapshot is not configured")
+
+        model_path = Path(configured_path).expanduser()
+        if not model_path.is_absolute() or not model_path.is_dir():
+            raise RuntimeError("Configured local embedding model snapshot is unavailable")
+
+        from sentence_transformers import SentenceTransformer
+
         try:
-            _EMBEDDER = SentenceTransformer(settings.embedding_model, local_files_only=True)
+            candidate = SentenceTransformer(str(model_path), local_files_only=True)
         except Exception:
-            _EMBEDDER = SentenceTransformer(settings.embedding_model)
+            # Fail closed. In particular, never retry with a model-hub ID or
+            # without local_files_only=True, because that can access the network
+            # or select a different cached revision.
+            raise RuntimeError("Configured local embedding model snapshot could not be loaded") from None
+
+        try:
+            actual_dimension = candidate.get_sentence_embedding_dimension()
+        except Exception:
+            raise RuntimeError("Local embedding model dimension could not be verified") from None
+        if actual_dimension != settings.embedding_dimension:
+            raise RuntimeError("Local embedding model dimension is incompatible")
+
+        _EMBEDDER = candidate
     return _EMBEDDER
 
 

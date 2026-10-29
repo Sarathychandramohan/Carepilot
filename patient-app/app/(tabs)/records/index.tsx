@@ -9,7 +9,7 @@ export default function RecordsHubScreen() {
   const records = [
     { title: 'Lab Results', icon: 'activity', route: '/(tabs)/records/labs' },
     { title: 'Medications', icon: 'pill', route: '/(tabs)/records/medications' },
-    { title: 'Clinical Notes', icon: 'file-text', route: '/(tabs)/records/encounters' },
+    { title: 'Clinical Encounters', icon: 'file-text', route: '/(tabs)/records/encounters' },
     { title: 'Documents', icon: 'folder', route: '/(tabs)/records/documents' },
   ];
 

@@ -19,16 +19,23 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from backend.app.db.models_v3 import Consultation, Patient, Condition, LabResult, Prescription, Encounter, Allergy
+from backend.app.db.models_v3 import (
+    Consultation, Patient, Condition, LabResult, Prescription, Encounter,
+    Allergy, Procedure, CarePlan, Immunization,
+)
+from backend.app.core.auth import Principal, authorize_patient, get_current_principal, require_clinician
 from datetime import date
 
 router = APIRouter(prefix="/api/patient", tags=["Patient Portal"])
 patients_router = APIRouter(prefix="/api/patients", tags=["Patient Directory"])
 
+EMERGENCY_PORTAL_GUIDANCE = (
+    "This message may describe an emergency. Contact local emergency services now; "
+    "do not wait for a portal response."
+)
+
 def resolve_patient_id(patient_id: str) -> str:
-    """Resolve mock/hero patient alias to the demo Synthea record."""
-    if patient_id in ("hero-001", "p1", "patient-001", "hero"):
-        return "demo40:55dedab5-5f48-0190-bd3a-34f79bec6e48"
+    """Retained compatibility helper; patient identifiers are no longer aliased."""
     return patient_id
 
 def get_db():
@@ -56,29 +63,26 @@ async def get_patient_consultation(
     patient_id: str,
     consultation_id: str,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ) -> PatientConsultationView:
     """
     Retrieve a consultation record scoped strictly to the authenticated/requesting patient.
 
-    - Returns 404 if consultation does not exist at all.
-    - Returns 403 Forbidden if consultation belongs to another patient (IDOR protection).
+    - Returns 404 when no consultation exists in the authorized patient scope.
     - Returns ONLY final_response when thread_status indicates 'delivered'.
     - Returns a safe 'pending review' placeholder otherwise.
     - NEVER returns draft_text, ai_draft_json, citations, NLI scores, or any clinician-only field.
     """
-    from backend.app.api.consult import resolve_consultation
     resolved_pid = resolve_patient_id(patient_id)
-    row = resolve_consultation(db, consultation_id)
+    authorize_patient(principal, resolved_pid)
+    row = db.query(Consultation).filter(
+        Consultation.id == consultation_id,
+        Consultation.patient_id == resolved_pid,
+    ).first()
     if not row:
         raise HTTPException(
             status_code=404,
             detail="Consultation not found",
-        )
-
-    if row.patient_id != resolved_pid and row.patient_id != patient_id:
-        raise HTTPException(
-            status_code=403,
-            detail="Forbidden: consultation belongs to another patient",
         )
 
     # Return final_response strictly when thread_status indicates delivered
@@ -89,6 +93,11 @@ async def get_patient_consultation(
             thread_status="delivered",
             query_text=row.query_text,
             final_response=row.final_response,
+            message=(
+                EMERGENCY_PORTAL_GUIDANCE
+                if row.is_red_flag_override
+                else None
+            ),
             delivered_at=str(row.delivered_at) if row.delivered_at else None,
             created_at=str(row.created_at),
         )
@@ -100,7 +109,11 @@ async def get_patient_consultation(
         thread_status="pending_review",
         query_text=row.query_text,
         final_response=None,
-        message="Your consultation is currently being reviewed by a clinician.",
+        message=(
+            EMERGENCY_PORTAL_GUIDANCE
+            if row.is_red_flag_override
+            else "Your consultation is currently being reviewed by a clinician."
+        ),
         delivered_at=None,
         created_at=str(row.created_at),
     )
@@ -112,14 +125,16 @@ async def list_patient_consultations(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ) -> List[PatientConsultationView]:
     """
     List all consultations for a patient with IDOR protection and draft masking.
     """
     resolved_pid = resolve_patient_id(patient_id)
+    authorize_patient(principal, resolved_pid)
     rows = (
         db.query(Consultation)
-        .filter(Consultation.patient_id.in_([resolved_pid, patient_id]))
+        .filter(Consultation.patient_id == resolved_pid)
         .order_by(Consultation.created_at.desc())
         .offset(offset)
         .limit(limit)
@@ -136,6 +151,11 @@ async def list_patient_consultations(
                     thread_status="delivered",
                     query_text=row.query_text,
                     final_response=row.final_response,
+                    message=(
+                        EMERGENCY_PORTAL_GUIDANCE
+                        if row.is_red_flag_override
+                        else None
+                    ),
                     delivered_at=str(row.delivered_at) if row.delivered_at else None,
                     created_at=str(row.created_at),
                 )
@@ -148,7 +168,11 @@ async def list_patient_consultations(
                     thread_status="pending_review",
                     query_text=row.query_text,
                     final_response=None,
-                    message="Your consultation is currently being reviewed by a clinician.",
+                    message=(
+                        EMERGENCY_PORTAL_GUIDANCE
+                        if row.is_red_flag_override
+                        else "Your consultation is currently being reviewed by a clinician."
+                    ),
                     delivered_at=None,
                     created_at=str(row.created_at),
                 )
@@ -161,16 +185,15 @@ async def list_patient_consultations(
 async def get_patient_ehr(
     patient_id: str,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
 ) -> dict:
     """
     Retrieve full longitudinal EHR context for a patient (Doctor & Clinical Workspace view).
     Includes demographics, active/past conditions, medications, recent labs, and encounters.
     """
     pid = resolve_patient_id(patient_id)
+    authorize_patient(principal, pid)
     patient = db.query(Patient).filter(Patient.id == pid).first()
-    if not patient:
-        # Fallback search by id prefix
-        patient = db.query(Patient).filter(Patient.id.like(f"%{pid}%")).first()
 
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found in EHR database")
@@ -225,21 +248,34 @@ async def get_patient_ehr(
         .all()
     )
 
+    procedures = (
+        db.query(Procedure).filter(Procedure.patient_id == patient.id)
+        .order_by(Procedure.start_time.desc().nullslast()).limit(20).all()
+    )
+    care_plans = (
+        db.query(CarePlan).filter(CarePlan.patient_id == patient.id)
+        .order_by(CarePlan.start_date.desc().nullslast()).limit(20).all()
+    )
+    immunizations = (
+        db.query(Immunization).filter(Immunization.patient_id == patient.id)
+        .order_by(Immunization.administered_at.desc().nullslast()).limit(20).all()
+    )
+
     return {
         "id": patient.id,
         "firstName": patient.first_name,
         "lastName": patient.last_name,
-        "dateOfBirth": str(patient.birth_date) if patient.birth_date else "",
-        "gender": "M" if (patient.gender or "").upper().startswith("M") else "F",
-        "age": age,
-        "address": patient.address or f"{patient.city or ''}, {patient.state or ''}",
+        "dateOfBirth": str(patient.birth_date) if patient.birth_date else None,
+        "gender": patient.gender or None,
+        "age": age if patient.birth_date else None,
+        "address": patient.address or None,
         "city": patient.city,
         "state": patient.state,
         "conditions": [
             {
                 "id": c.id,
                 "description": c.description,
-                "startDate": str(c.start_date) if c.start_date else "",
+                "startDate": str(c.start_date) if c.start_date else None,
                 "stopDate": str(c.stop_date) if c.stop_date else None,
                 "active": c.stop_date is None,
             }
@@ -250,9 +286,9 @@ async def get_patient_ehr(
                 "id": p.id,
                 "patientId": patient.id,
                 "name": p.description,
-                "dosage": "Standard dose",
-                "frequency": "Daily",
-                "startDate": str(p.start_date.date()) if p.start_date else "",
+                "dosage": None,
+                "frequency": None,
+                "startDate": str(p.start_date.date()) if p.start_date else None,
                 "stopDate": str(p.stop_date.date()) if p.stop_date else None,
                 "active": p.stop_date is None,
                 "reasonDescription": p.reason_description,
@@ -264,10 +300,10 @@ async def get_patient_ehr(
                 "id": l.id,
                 "patientId": patient.id,
                 "testName": l.description,
-                "value": l.numeric_value or (float(l.value) if l.value and l.value.replace('.', '', 1).isdigit() else 0.0),
-                "unit": l.units or "",
-                "date": str(l.observed_at.date()) if l.observed_at else "",
-                "isOutOfRange": bool(l.is_abnormal),
+                "value": l.numeric_value if l.numeric_value is not None else (l.value or None),
+                "unit": l.units or None,
+                "date": str(l.observed_at.date()) if l.observed_at else None,
+                "isOutOfRange": bool(l.is_abnormal) if l.is_abnormal is not None else None,
                 "referenceMin": l.ref_min,
                 "referenceMax": l.ref_max,
             }
@@ -277,22 +313,43 @@ async def get_patient_ehr(
             {
                 "id": e.id,
                 "patientId": patient.id,
-                "date": str(e.start_time.date()) if e.start_time else "",
-                "type": e.encounter_class or "Clinical",
-                "encounterClass": e.encounter_class or "Outpatient",
-                "description": e.description or "Medical Encounter",
-                "reasonDescription": e.reason_description or "",
+                "date": str(e.start_time.date()) if e.start_time else None,
+                "type": e.encounter_class or None,
+                "encounterClass": e.encounter_class or None,
+                "description": e.description or None,
+                "reasonDescription": e.reason_description or None,
             }
             for e in encounters
         ],
         "allergies": [
             {
                 "id": a.id,
-                "description": a.code or "Environmental/Drug Allergy",
-                "severity": "Moderate",
-                "type": "Allergy",
+                "description": a.description or None,
+                "severity": a.reaction1_severity or a.reaction2_severity or None,
+                "type": a.type or a.category or None,
+                "startDate": str(a.start_date) if a.start_date else None,
+                "stopDate": str(a.stop_date) if a.stop_date else None,
             }
             for a in allergies
+        ],
+        "allergyInformationStatus": "available" if allergies else "no_records_available",
+        "procedures": [
+            {"id": p.id, "description": p.description or None,
+             "date": str(p.start_time.date()) if p.start_time else None,
+             "reasonDescription": p.reason_description or None}
+            for p in procedures
+        ],
+        "carePlans": [
+            {"id": cp.id, "description": cp.description or None,
+             "startDate": str(cp.start_date) if cp.start_date else None,
+             "stopDate": str(cp.stop_date) if cp.stop_date else None,
+             "active": cp.stop_date is None}
+            for cp in care_plans
+        ],
+        "immunizations": [
+            {"id": i.id, "description": i.description or None,
+             "date": str(i.administered_at.date()) if i.administered_at else None}
+            for i in immunizations
         ],
     }
 
@@ -303,6 +360,7 @@ async def list_patients(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
+    _principal: Principal = Depends(require_clinician),
 ) -> List[dict]:
     """
     List patients for clinician directory with basic demographics.
@@ -328,11 +386,11 @@ async def list_patients(
             "id": p.id,
             "firstName": p.first_name,
             "lastName": p.last_name,
-            "gender": "M" if (p.gender or "").upper().startswith("M") else "F",
-            "age": age,
-            "dateOfBirth": str(p.birth_date) if p.birth_date else "",
-            "city": p.city or "Boston",
-            "state": p.state or "MA",
+            "gender": p.gender or None,
+            "age": age if p.birth_date else None,
+            "dateOfBirth": str(p.birth_date) if p.birth_date else None,
+            "city": p.city or None,
+            "state": p.state or None,
             "conditionsCount": len(p.conditions) if p.conditions else 0,
             "medicationsCount": len(p.prescriptions) if p.prescriptions else 0,
         })

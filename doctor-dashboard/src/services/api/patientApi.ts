@@ -4,11 +4,11 @@ export interface PatientListItem {
   id: string;
   firstName: string;
   lastName: string;
-  gender: 'M' | 'F';
-  age: number;
-  dateOfBirth: string;
-  city: string;
-  state: string;
+  gender: string | null;
+  age: number | null;
+  dateOfBirth: string | null;
+  city: string | null;
+  state: string | null;
   conditionsCount: number;
   medicationsCount: number;
 }
@@ -17,12 +17,12 @@ export interface PatientEhrData {
   id: string;
   firstName: string;
   lastName: string;
-  dateOfBirth: string;
-  gender: 'M' | 'F';
-  age: number;
-  address: string;
-  city: string;
-  state: string;
+  dateOfBirth: string | null;
+  gender: string | null;
+  age: number | null;
+  address: string | null;
+  city: string | null;
+  state: string | null;
   conditions: Array<{
     id: string;
     description: string;
@@ -34,8 +34,8 @@ export interface PatientEhrData {
     id: string;
     patientId: string;
     name: string;
-    dosage: string;
-    frequency: string;
+    dosage: string | null;
+    frequency: string | null;
     startDate: string;
     stopDate?: string | null;
     active: boolean;
@@ -45,10 +45,10 @@ export interface PatientEhrData {
     id: string;
     patientId: string;
     testName: string;
-    value: number;
-    unit: string;
-    date: string;
-    isOutOfRange: boolean;
+    value: number | string | null;
+    unit: string | null;
+    date: string | null;
+    isOutOfRange: boolean | null;
     referenceMin?: number;
     referenceMax?: number;
   }>;
@@ -67,6 +67,10 @@ export interface PatientEhrData {
     severity?: string;
     type?: string;
   }>;
+  allergyInformationStatus: 'available' | 'no_records_available';
+  procedures: Array<{ id: string; description?: string | null; date?: string | null; reasonDescription?: string | null }>;
+  carePlans: Array<{ id: string; description?: string | null; startDate?: string | null; stopDate?: string | null; active: boolean }>;
+  immunizations: Array<{ id: string; description?: string | null; date?: string | null }>;
 }
 
 export const patientApi = {

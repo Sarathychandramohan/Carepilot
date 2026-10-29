@@ -1,17 +1,16 @@
 import { useState, useEffect } from 'react';
-import { useWorkflowStore } from '../services/mock/mockWorkflow';
 import { useNavigate } from 'react-router-dom';
 import { Search, AlertOctagon } from 'lucide-react';
 import { UrgencyLevel, ConsultationStatus, Consultation } from '../types';
 import { consultationApi } from '../services/api/consultationApi';
 
 export function QueuePage() {
-  const consultations = useWorkflowStore(state => state.consultations);
   const navigate = useNavigate();
   const [searchTerm, setSearchTerm] = useState('');
   const [urgencyFilter, setUrgencyFilter] = useState<UrgencyLevel | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<ConsultationStatus | 'all'>('doctor_review');
   const [backendQueue, setBackendQueue] = useState<Consultation[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -22,7 +21,7 @@ export function QueuePage() {
         const mapped: Consultation[] = items.map(r => ({
           id: r.id,
           patientId: r.patient_id,
-          patientName: r.patient_name || (r.patient_id.includes('55dedab5') || r.patient_id === 'hero-001' ? 'Christian Labadie' : `Patient ${r.patient_id.slice(0, 8)}`),
+          patientName: r.patient_name || `Patient ${r.patient_id.slice(0, 8)}`,
           query: r.query_text,
           status: 'doctor_review',
           threadStatus: 'awaiting_doctor',
@@ -37,8 +36,9 @@ export function QueuePage() {
           updatedAt: r.created_at,
         }));
         setBackendQueue(mapped);
+        setLoadError(null);
       } catch (err) {
-        // Fallback to local store silently if backend unreachable
+        if (isMounted) setLoadError(err instanceof Error ? err.message : 'Queue unavailable');
       }
     };
 
@@ -50,10 +50,7 @@ export function QueuePage() {
     };
   }, []);
 
-  const allItems = [
-    ...backendQueue,
-    ...consultations.filter(c => !backendQueue.some(b => b.id === c.id)),
-  ];
+  const allItems = backendQueue;
 
   const highPriorityAlerts = allItems.filter(
     c => c.status === 'doctor_review' && (c.urgency === 'urgent' || c.isHighPriorityAlert || c.isRedFlagOverride)
@@ -75,6 +72,11 @@ export function QueuePage() {
       <div className="flex justify-between items-center">
         <h1 className="text-2xl font-bold text-text-navy">Review Queue</h1>
       </div>
+      {loadError && (
+        <div className="bg-red-50 border border-red-300 text-urgent rounded-lg p-3 text-sm">
+          Review queue could not be loaded: {loadError}
+        </div>
+      )}
 
       {/* MODULE 4: Visually Distinct High-Priority / Red-Flag Priority Alert Banner */}
       {highPriorityAlerts.length > 0 && (

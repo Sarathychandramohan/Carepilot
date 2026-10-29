@@ -1,4 +1,4 @@
-const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || 'http://localhost:8000';
+export const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || 'http://localhost:8000';
 
 export interface RequestOptions extends RequestInit {
   params?: Record<string, string | number | boolean | undefined>;
@@ -14,6 +14,16 @@ export class ApiError extends Error {
     this.status = status;
     this.data = data;
   }
+}
+
+// Registered by services/authStore so an authenticated 401 (e.g. an expired
+// token) clears the persisted session; no handler is invoked for unauthenticated
+// requests (such as failed logins).
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler;
 }
 
 async function request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
@@ -33,10 +43,9 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
     }
   }
 
-  const defaultHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'X-User-Role': 'doctor', // Satisfies backend require_doctor_role check
-  };
+  const defaultHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+  const token = localStorage.getItem('carepilot:access-token');
+  if (token) defaultHeaders.Authorization = `Bearer ${token}`;
 
   const response = await fetch(url, {
     ...customConfig,
@@ -52,6 +61,9 @@ async function request<T>(endpoint: string, options: RequestOptions = {}): Promi
       errorData = await response.json();
     } catch {
       errorData = await response.text();
+    }
+    if (response.status === 401 && 'Authorization' in defaultHeaders && unauthorizedHandler) {
+      unauthorizedHandler();
     }
     const message = (errorData && (errorData.detail || errorData.message)) || `HTTP ${response.status}`;
     throw new ApiError(response.status, message, errorData);

@@ -1,185 +1,224 @@
-import { View, Text, ScrollView, TouchableOpacity, Modal, TextInput, ActivityIndicator } from 'react-native';
-import { useState } from 'react';
-import { useMockWorkflow } from '../../../services/mock/mockWorkflow';
+import {
+  View,
+  Text,
+  ScrollView,
+  TouchableOpacity,
+  ActivityIndicator,
+  TextInput,
+  Alert,
+  RefreshControl,
+} from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
 import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../../../constants/colors';
-import { AppointmentRequest, Appointment } from '../../../types';
+import { appointmentApi, PatientAppointmentRow, AppointmentStatus } from '../../../services/api/appointmentApi';
+
+/**
+ * Patient view of appointment recommendations (authorized v1).
+ * A 'patient_confirmed' row means the patient confirmed inside the CarePilot
+ * portal; it is NOT a booking with any external clinic, calendar, or
+ * scheduling system. A clinician window string is free text and is shown as
+ * text — never as a date/time.
+ */
+
+const STATUS_CHIP: Record<AppointmentStatus, { label: string; bg: string; text: string }> = {
+  recommended: { label: 'Proposed — your response is open', bg: 'bg-warning/10', text: 'text-warning' },
+  patient_confirmed: { label: 'Confirmed in CarePilot portal', bg: 'bg-success/10', text: 'text-success' },
+  patient_declined: { label: 'Declined by you', bg: 'bg-urgent/10', text: 'text-urgent' },
+  cancelled: { label: 'Cancelled by clinician', bg: 'bg-textSecondary/10', text: 'text-textSecondary' },
+};
+
+function formatInstant(iso: string): string {
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'Proposed time could not be parsed';
+    return d.toLocaleString();
+  } catch {
+    return iso;
+  }
+}
+
+function proposedText(row: PatientAppointmentRow): string {
+  if (row.proposed_start_at) return `Proposed time: ${formatInstant(row.proposed_start_at)}`;
+  if (row.follow_up_window) return `Clinician-suggested window: ${row.follow_up_window}`;
+  return 'No proposed time or window was recorded';
+}
 
 export default function AppointmentsScreen() {
-  const appointments = useMockWorkflow(s => s.appointments);
-  const appointmentRequests = useMockWorkflow(s => s.appointmentRequests);
-  const requestReschedule = useMockWorkflow(s => s.requestRescheduleAppointment);
+  const [rows, setRows] = useState<PatientAppointmentRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
 
-  const [selectedAppointmentId, setSelectedAppointmentId] = useState<string | null>(null);
-  const [rescheduleModalVisible, setRescheduleModalVisible] = useState(false);
-  const [newDate, setNewDate] = useState('2023-10-22');
-  const [newTime, setNewTime] = useState('11:00 AM');
-  const [reasonText, setReasonText] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const loadRows = useCallback(async () => {
+    setError(null);
+    try {
+      const data = await appointmentApi.listMine();
+      setRows(data);
+    } catch (err) {
+      setRows(null);
+      setError(err instanceof Error ? err.message : 'Appointment recommendations unavailable');
+    }
+  }, []);
 
-  const handleOpenReschedule = (apptId: string) => {
-    setSelectedAppointmentId(apptId);
-    setRescheduleModalVisible(true);
+  useEffect(() => {
+    void loadRows();
+  }, [loadRows]);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await loadRows();
+    } finally {
+      setRefreshing(false);
+    }
   };
 
-  const handleSubmitReschedule = async () => {
-    if (!selectedAppointmentId || !reasonText.trim()) return;
-    setIsSubmitting(true);
-    await requestReschedule(selectedAppointmentId, newDate, newTime, reasonText.trim());
-    setIsSubmitting(false);
-    setRescheduleModalVisible(false);
-    setReasonText('');
+  const handleRespond = async (row: PatientAppointmentRow, response: 'confirm' | 'decline') => {
+    if (busyId) return;
+    setBusyId(row.appointment_id);
+    try {
+      const note = (noteDrafts[row.appointment_id] || '').trim();
+      const updated = await appointmentApi.respond(row.appointment_id, {
+        response,
+        response_note: note || undefined,
+      });
+      setRows(current =>
+        current ? current.map(r => (r.appointment_id === updated.appointment_id ? updated : r)) : current,
+      );
+    } catch (err) {
+      // 409/403 responses carry the honest backend reason.
+      Alert.alert('Response not saved', err instanceof Error ? err.message : 'The response was not saved');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   return (
-    <ScrollView className="flex-1 bg-background p-4">
-      {/* Header */}
-      <View className="mb-4">
-        <Text className="text-2xl font-bold text-textPrimary">Visits & Scheduling</Text>
-        <Text className="text-textSecondary text-xs">Manage appointments & request reschedules</Text>
+    <ScrollView
+      className="flex-1 bg-background p-4"
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
+    >
+      <Text className="text-2xl font-bold text-textPrimary">Visits &amp; Scheduling</Text>
+      <Text className="text-textSecondary text-xs mt-1">Follow-up appointments proposed by your clinician</Text>
+
+      <View className="mt-4 bg-card p-4 rounded-2xl border border-border">
+        <View className="flex-row items-start">
+          <Feather name="info" size={14} color={COLORS.TEXT_SECONDARY} />
+          <Text className="text-textSecondary text-[11px] flex-1 ml-2">
+            Confirming here records an intention inside the CarePilot portal. CarePilot does not
+            book times with a clinic calendar or any external scheduling system.
+          </Text>
+        </View>
       </View>
 
-      {/* MODULE 2: Follow-up Reminder Banner */}
-      <View className="bg-primary/10 p-4 rounded-2xl border border-primary/20 mb-6 flex-row items-center">
-        <View className="bg-primary/20 p-2.5 rounded-full mr-3">
-          <Feather name="bell" size={20} color={COLORS.PRIMARY} />
-        </View>
-        <View className="flex-1">
-          <Text className="text-primary font-bold text-sm">Follow-up Reminder</Text>
-          <Text className="text-textPrimary text-xs mt-0.5">Your nephrology checkup with Dr. Amelia Smith is in 3 days (Oct 15 at 10:00 AM).</Text>
-        </View>
-      </View>
-
-      {/* Pending Reschedule / New Requests Section (HITL Pattern) */}
-      {appointmentRequests.length > 0 && (
-        <View className="mb-6">
-          <Text className="text-sm font-bold text-textPrimary uppercase tracking-wider mb-3">Pending Doctor Approval</Text>
-          {appointmentRequests.map((req: AppointmentRequest) => (
-            <View key={req.id} className="bg-card p-4 rounded-2xl border-2 border-warning/40 mb-3 shadow-sm">
-              <View className="flex-row items-center justify-between mb-2">
-                <View className="flex-row items-center">
-                  <Feather name="clock" size={16} color={COLORS.WARNING} className="mr-2" />
-                  <Text className="font-bold text-textPrimary text-xs uppercase">
-                    {req.requestType === 'reschedule' ? 'Reschedule Request' : 'New Appointment Request'}
-                  </Text>
-                </View>
-                <View className="bg-warning/20 px-2.5 py-0.5 rounded-full">
-                  <Text className="text-warning text-[10px] font-bold">AWAITING DOCTOR</Text>
-                </View>
-              </View>
-
-              <Text className="text-textPrimary text-sm font-semibold mb-1">Requested Date: {req.requestedDate} at {req.requestedTime}</Text>
-              <Text className="text-textSecondary text-xs leading-4">Reason: {req.reason}</Text>
-
-              <View className="mt-3 pt-2 border-t border-border flex-row items-center">
-                <Feather name="info" size={12} color={COLORS.TEXT_SECONDARY} className="mr-1" />
-                <Text className="text-textSecondary text-[10px]">Route to Dr. Amelia Smith for approval. Not auto-confirmed.</Text>
-              </View>
-            </View>
-          ))}
+      {error && (
+        <View className="mt-4 bg-urgent/10 p-4 rounded-2xl border border-urgent/30">
+          <Text className="text-urgent font-bold text-sm">Appointment recommendations unavailable</Text>
+          <Text className="text-urgent text-xs mt-1">{error}</Text>
+          <TouchableOpacity
+            onPress={() => void loadRows()}
+            className="mt-3 bg-card py-2.5 px-4 rounded-xl border border-urgent"
+          >
+            <Text className="text-urgent font-bold text-xs text-center">Try again</Text>
+          </TouchableOpacity>
         </View>
       )}
 
-      {/* Upcoming Appointments List */}
-      <View className="mb-6">
-        <Text className="text-sm font-bold text-textPrimary uppercase tracking-wider mb-3">Scheduled Appointments</Text>
-
-        {appointments.map((appt: Appointment) => (
-          <View key={appt.id} className="bg-card p-4 rounded-2xl border border-border mb-3 shadow-sm">
-            <View className="flex-row items-center justify-between mb-2">
-              <View className="flex-row items-center">
-                <Feather name="calendar" size={16} color={COLORS.PRIMARY} className="mr-2" />
-                <Text className="font-bold text-textPrimary text-sm">{appt.date} at {appt.time}</Text>
-              </View>
-              <View className={`px-2.5 py-0.5 rounded-full ${
-                appt.status === 'confirmed' ? 'bg-success/20' : 'bg-gray-100'
-              }`}>
-                <Text className={`text-[10px] font-bold uppercase ${
-                  appt.status === 'confirmed' ? 'text-success' : 'text-textSecondary'
-                }`}>
-                  {appt.status}
-                </Text>
-              </View>
-            </View>
-
-            <Text className="text-textPrimary text-xs font-medium mb-1">{appt.reason} · {appt.doctorName}</Text>
-            
-            {/* MODULE 2: Request Reschedule Action Button */}
-            {appt.status !== 'completed' && (
-              <TouchableOpacity 
-                onPress={() => handleOpenReschedule(appt.id)}
-                className="mt-3 py-2 px-3 bg-background rounded-xl border border-border flex-row items-center justify-center"
-              >
-                <Feather name="rotate-cw" size={14} color={COLORS.PRIMARY} className="mr-1.5" />
-                <Text className="text-primary text-xs font-bold">Request Reschedule</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        ))}
-      </View>
-
-      {/* MODULE 2: Reschedule Request Modal */}
-      <Modal visible={rescheduleModalVisible} transparent animationType="slide">
-        <View className="flex-1 bg-black/50 justify-end">
-          <View className="bg-card p-5 rounded-t-3xl border-t border-border space-y-4">
-            <View className="flex-row items-center justify-between pb-3 border-b border-border">
-              <Text className="text-textPrimary font-bold text-base">Request Reschedule</Text>
-              <TouchableOpacity onPress={() => setRescheduleModalVisible(false)}>
-                <Feather name="x" size={20} color={COLORS.TEXT_SECONDARY} />
-              </TouchableOpacity>
-            </View>
-
-            <Text className="text-textSecondary text-xs leading-5">
-              CarePilot HITL Scheduling: Reschedule requests are submitted to your doctor for approval before confirmation.
-            </Text>
-
-            <View>
-              <Text className="text-textPrimary text-xs font-bold mb-1">New Desired Date</Text>
-              <TextInput 
-                className="border border-border rounded-xl p-3 bg-background text-textPrimary text-sm"
-                value={newDate}
-                onChangeText={setNewDate}
-                placeholder="YYYY-MM-DD"
-              />
-            </View>
-
-            <View>
-              <Text className="text-textPrimary text-xs font-bold mb-1">Desired Time</Text>
-              <TextInput 
-                className="border border-border rounded-xl p-3 bg-background text-textPrimary text-sm"
-                value={newTime}
-                onChangeText={setNewTime}
-                placeholder="e.g. 11:00 AM"
-              />
-            </View>
-
-            <View>
-              <Text className="text-textPrimary text-xs font-bold mb-1">Reason for Reschedule</Text>
-              <TextInput 
-                className="border border-border rounded-xl p-3 bg-background text-textPrimary text-sm h-20"
-                value={reasonText}
-                onChangeText={setReasonText}
-                placeholder="Brief reason for rescheduling..."
-                multiline
-              />
-            </View>
-
-            <TouchableOpacity 
-              onPress={handleSubmitReschedule}
-              disabled={!reasonText.trim() || isSubmitting}
-              className={`py-3.5 rounded-xl items-center justify-center mt-2 ${
-                reasonText.trim() ? 'bg-primary' : 'bg-gray-300'
-              }`}
-            >
-              {isSubmitting ? (
-                <ActivityIndicator size="small" color="white" />
-              ) : (
-                <Text className="text-white font-bold text-sm">Submit Reschedule Request</Text>
-              )}
-            </TouchableOpacity>
-          </View>
+      {!error && rows === null && (
+        <View className="mt-6 bg-card p-8 rounded-2xl border border-border items-center">
+          <ActivityIndicator color={COLORS.PRIMARY} />
+          <Text className="text-textSecondary text-sm mt-3">Loading appointment recommendations…</Text>
         </View>
-      </Modal>
+      )}
+
+      {!error && rows && rows.length === 0 && (
+        <View className="mt-6 bg-card p-5 rounded-2xl border border-border items-center">
+          <Feather name="calendar" size={32} color={COLORS.TEXT_SECONDARY} />
+          <Text className="text-textPrimary font-bold mt-3">No appointment recommendations</Text>
+          <Text className="text-textSecondary text-sm text-center mt-2">
+            No recommendation has been shared with you yet. When your clinician proposes a
+            follow-up, it will appear here for you to confirm or decline.
+          </Text>
+        </View>
+      )}
+
+      {!error && rows && rows.length > 0 && (
+        <View className="mt-6">
+          {rows.map(row => {
+            const chip = STATUS_CHIP[row.status] ?? STATUS_CHIP.recommended;
+            const isOpen = row.status === 'recommended';
+            return (
+              <View key={row.appointment_id} className="bg-card p-5 rounded-2xl border border-border mb-4">
+                <View className="flex-row items-center justify-between">
+                  <View className={`px-2.5 py-1 rounded-full ${chip.bg}`}>
+                    <Text className={`text-[10px] font-bold ${chip.text}`}>{chip.label.toUpperCase()}</Text>
+                  </View>
+                </View>
+
+                <Text className="text-textPrimary font-semibold mt-3">{proposedText(row)}</Text>
+
+                {row.recommendation_note && (
+                  <Text className="text-textSecondary text-xs mt-1">Clinician note: {row.recommendation_note}</Text>
+                )}
+                <Text className="text-textSecondary text-[10px] mt-2">
+                  {isOpen ? 'Recommended ' : 'Updated '}
+                  {formatInstant(isOpen ? row.recommended_at : row.updated_at)}
+                  {row.patient_responded_at
+                    ? ` · you responded ${formatInstant(row.patient_responded_at)}`
+                    : ''}
+                </Text>
+
+                {isOpen && (
+                  <View className="mt-4 border border-border rounded-xl p-3 bg-background">
+                    <Text className="text-textSecondary text-[11px] mb-2">
+                      Optional note to your clinician:
+                    </Text>
+                    <TextInput
+                      value={noteDrafts[row.appointment_id] ?? ''}
+                      onChangeText={text => setNoteDrafts(current => ({ ...current, [row.appointment_id]: text }))}
+                      placeholder="e.g. This time works for me"
+                      placeholderTextColor={COLORS.TEXT_SECONDARY}
+                      multiline
+                      className="text-textPrimary text-xs bg-card border border-border rounded-lg p-2"
+                    />
+                    <View className="flex-row mt-3">
+                      <TouchableOpacity
+                        onPress={() => void handleRespond(row, 'confirm')}
+                        disabled={busyId !== null}
+                        className="flex-1 bg-primary py-3 rounded-xl items-center mr-2 disabled:opacity-50"
+                      >
+                        {busyId === row.appointment_id ? (
+                          <ActivityIndicator color="white" size="small" />
+                        ) : (
+                          <Text className="text-white font-bold text-xs">Confirm</Text>
+                        )}
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => void handleRespond(row, 'decline')}
+                        disabled={busyId !== null}
+                        className="flex-1 border border-urgent py-3 rounded-xl items-center ml-2 disabled:opacity-50"
+                      >
+                        <Text className="text-urgent font-bold text-xs">Decline</Text>
+                      </TouchableOpacity>
+                    </View>
+                    <Text className="text-textSecondary text-[10px] mt-2">
+                      Your decision is final; you cannot change it after responding.
+                    </Text>
+                  </View>
+                )}
+
+                {row.status === 'patient_confirmed' && row.patient_response_note && (
+                  <Text className="text-textSecondary text-[11px] italic mt-2">Your note: {row.patient_response_note}</Text>
+                )}
+              </View>
+            );
+          })}
+        </View>
+      )}
+
+      <View className="h-6" />
     </ScrollView>
   );
 }

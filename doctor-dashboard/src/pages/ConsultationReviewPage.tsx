@@ -1,10 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { useWorkflowStore } from '../services/mock/mockWorkflow';
 import { consultationApi, BackendConsultationDetail } from '../services/api/consultationApi';
 import { patientApi, PatientEhrData } from '../services/api/patientApi';
+import { appointmentApi, AppointmentRow, AppointmentStatus, AppointmentRecommendationPayload } from '../services/api/appointmentApi';
+import { useAuthStore } from '../services/authStore';
 import { Dialog } from '@headlessui/react';
-import { ArrowUpRight, ArrowDownRight, ExternalLink, AlertCircle, FileText, CheckCircle2, ChevronLeft, Save, Pencil, Sparkles, RotateCcw, ShieldAlert, Cpu } from 'lucide-react';
+import { ExternalLink, AlertCircle, FileText, CheckCircle2, ChevronLeft, Pencil, Sparkles, RotateCcw, ShieldAlert, Cpu, Clock } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { cn } from '../utils/cn';
 
@@ -23,38 +24,67 @@ const EDIT_CATEGORY_OPTIONS = [
   { id: 'other', label: 'Other Modification', weight: 1 },
 ];
 
+/** Approved-v1 wording; 'patient_confirmed' is portal-only truth. */
+const APPOINTMENT_STATUS_CHIP: Record<AppointmentStatus, { label: string; className: string }> = {
+  recommended: { label: 'Proposed — awaiting patient reply', className: 'bg-blue-100 text-primary' },
+  patient_confirmed: { label: 'Confirmed in CarePilot portal', className: 'bg-green-100 text-success' },
+  patient_declined: { label: 'Declined by patient', className: 'bg-red-100 text-urgent' },
+  cancelled: { label: 'Cancelled by clinician', className: 'bg-gray-200 text-text-navy' },
+};
+
+function formatAppointmentTime(row: AppointmentRow): string {
+  if (row.proposed_start_at) {
+    try {
+      return new Date(row.proposed_start_at).toLocaleString([], {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      });
+    } catch {
+      return 'Proposed time could not be parsed';
+    }
+  }
+  if (row.follow_up_window) return `Clinician-suggested window: ${row.follow_up_window}`;
+  return 'No proposed time or window was recorded';
+}
+
 export function ConsultationReviewPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const consultations = useWorkflowStore(state => state.consultations);
-  const patients = useWorkflowStore(state => state.patients);
-  const approveConsultation = useWorkflowStore(state => state.approveConsultation);
-  const rejectConsultation = useWorkflowStore(state => state.rejectConsultation);
-  const saveDraft = useWorkflowStore(state => state.saveDraft);
-
-  const consultation = consultations.find(c => c.id === id);
-  const patient = patients.find(p => p.id === (consultation?.patientId || ''));
-  const pendingQueue = consultations.filter(c => c.status === 'doctor_review');
+  const clinician = useAuthStore(state => state.user);
 
   const [draftContent, setDraftContent] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [isApproveOpen, setIsApproveOpen] = useState(false);
   const [isRejectOpen, setIsRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('factual_correction');
-  const [rejectNote, setRejectNote] = useState('');
   const [backendConsultation, setBackendConsultation] = useState<BackendConsultationDetail | null>(null);
   const [reviewStartTime] = useState(Date.now());
   const [selectedCategories, setSelectedCategories] = useState<Record<string, boolean>>({ no_change: true });
   const [patientEhr, setPatientEhr] = useState<PatientEhrData | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Appointment recommendation workflow (authorized v1): one recommendation
+  // per consultation; the patient confirms/declines in their portal. A
+  // 'patient_confirmed' row means confirmed INSIDE CarePilot's portal — it is
+  // never a booking with an external clinic, calendar, or scheduling system.
+  const [appointment, setAppointment] = useState<AppointmentRow | null>(null);
+  const [appointmentState, setAppointmentState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [appointmentError, setAppointmentError] = useState<string | null>(null);
+  const [isApptDialogOpen, setIsApptDialogOpen] = useState(false);
+  const [apptProposedAt, setApptProposedAt] = useState('');
+  const [apptWindow, setApptWindow] = useState('');
+  const [apptNote, setApptNote] = useState('');
+  const [isApptSubmitting, setIsApptSubmitting] = useState(false);
 
   useEffect(() => {
-    const pid = backendConsultation?.patient_id || consultation?.patientId;
+    const pid = backendConsultation?.patient_id;
     if (pid) {
       patientApi.getPatientEhr(pid)
         .then(data => setPatientEhr(data))
-        .catch(err => console.warn('Could not load real patient EHR context:', err));
+        .catch(err => setLoadError(err instanceof Error ? err.message : 'Patient EHR unavailable'));
     }
-  }, [backendConsultation?.patient_id, consultation?.patientId]);
+  }, [backendConsultation?.patient_id]);
   
   useEffect(() => {
     if (id) {
@@ -70,22 +100,38 @@ export function ConsultationReviewPage() {
             setIsEditing(true);
           }
         })
-        .catch(() => {
-          // Fallback to local store data
-          if (consultation?.aiDraft?.content) {
-            setDraftContent(consultation.aiDraft.content);
-          } else if (consultation) {
-            setDraftContent(`Patient ${patient?.firstName || ''} ${patient?.lastName || ''} submitted query: "${consultation.query}". Based on retrieved clinical evidence, please review patient context and provide response.`);
-          }
-        });
+        .catch(err => setLoadError(err instanceof Error ? err.message : 'Consultation unavailable'));
     }
   }, [id]);
 
-  if (!consultation && !backendConsultation) {
+  // Principal-scoped load of this consultation's recommendation: the backend
+  // returns only rows the signed-in clinician recommended themselves.
+  const loadAppointment = useCallback(async () => {
+    if (!backendConsultation) return;
+    setAppointmentState('loading');
+    try {
+      const rows = await appointmentApi.listMine();
+      setAppointment(rows.find(r => r.consultation_id === backendConsultation.id) ?? null);
+      setAppointmentError(null);
+      setAppointmentState('ready');
+    } catch (err) {
+      setAppointmentError(err instanceof Error ? err.message : 'Appointment recommendation status unavailable');
+      setAppointmentState('error');
+    }
+  }, [backendConsultation?.id]);
+
+  useEffect(() => {
+    void loadAppointment();
+  }, [loadAppointment]);
+
+  if (loadError) {
+    return <div className="p-8 text-center"><h2 className="text-xl font-bold text-urgent">Clinical record unavailable</h2><p className="text-sm text-text-muted mt-2">{loadError}</p></div>;
+  }
+
+  if (!backendConsultation || !patientEhr) {
     return (
       <div className="p-8 text-center">
-        <h2 className="text-xl font-bold text-text-navy mb-2">Consultation Not Found</h2>
-        <p className="text-sm text-text-muted mb-4">The requested review item could not be loaded or has been archived.</p>
+        <h2 className="text-xl font-bold text-text-navy mb-2">Loading authorized clinical record…</h2>
         <button onClick={() => navigate('/reviews')} className="px-4 py-2 bg-primary text-white rounded-md text-sm font-bold">
           Back to Review Queue
         </button>
@@ -93,12 +139,13 @@ export function ConsultationReviewPage() {
     );
   }
 
-  const effectiveConsultation = consultation || {
+  const effectiveConsultation = {
     id: backendConsultation!.id,
     patientId: backendConsultation!.patient_id,
-    patientName: 'Christian Labadie',
+    patientName: `${patientEhr.firstName} ${patientEhr.lastName}`,
     query: backendConsultation!.query_text,
-    status: 'doctor_review' as const,
+    status: (backendConsultation.thread_status === 'rejected' ? 'rejected' :
+      ['approved', 'delivered'].includes(backendConsultation.thread_status) ? 'approved' : 'doctor_review') as 'doctor_review' | 'approved' | 'rejected',
     threadStatus: backendConsultation!.thread_status as any,
     urgency: backendConsultation!.urgency_final,
     intent: backendConsultation!.intent as any,
@@ -108,92 +155,179 @@ export function ConsultationReviewPage() {
     aiDraft: backendConsultation!.ai_draft?.sentences ? {
       content: backendConsultation!.ai_draft.sentences.map(s => s.text).join(' '),
       generatedAt: backendConsultation!.created_at,
-      citations: []
+      citations: (backendConsultation!.kb_chunks || []).map(c => ({
+        id: c.chunk_id,
+        title: c.title || c.doc_id,
+        source: c.source_name,
+        sourceType: 'medical_knowledge',
+        url: c.source_url,
+        excerpt: c.text,
+      }))
     } : undefined
   };
 
   const effectivePatient = {
-    id: patientEhr?.id || effectiveConsultation.patientId,
-    firstName: patientEhr?.firstName || (patient ? patient.firstName : 'Christian'),
-    lastName: patientEhr?.lastName || (patient ? patient.lastName : 'Labadie'),
-    age: patientEhr?.age || (patient ? patient.age : 81),
-    gender: (patientEhr?.gender || (patient ? patient.gender : 'M')) as 'M' | 'F',
-    dateOfBirth: patientEhr?.dateOfBirth || (patient ? patient.dateOfBirth : '1945-01-10'),
-    conditions: (patientEhr?.conditions && patientEhr.conditions.length > 0) ? patientEhr.conditions : (patient ? patient.conditions : [
-      { id: 'c1', description: 'Chronic Kidney Disease Stage 3', startDate: '2019-04-12', active: true },
-      { id: 'c2', description: 'Hypertension', startDate: '2015-08-20', active: true },
-      { id: 'c3', description: 'Type 2 Diabetes', startDate: '2016-11-05', active: true }
-    ]),
-    medications: (patientEhr?.medications && patientEhr.medications.length > 0) ? patientEhr.medications : (patient ? patient.medications : [
-      { id: 'm1', patientId: 'p1', name: 'Lisinopril', dosage: '10mg', frequency: 'Daily', startDate: '2019-05-01', active: true },
-      { id: 'm2', patientId: 'p1', name: 'Metformin', dosage: '500mg', frequency: 'Twice daily', startDate: '2017-01-15', active: true }
-    ]),
-    labResults: patientEhr?.labResults || [],
-    allergies: patientEhr?.allergies || (patient ? patient.allergies : []),
+    id: patientEhr.id,
+    firstName: patientEhr.firstName,
+    lastName: patientEhr.lastName,
+    age: patientEhr.age,
+    gender: patientEhr.gender,
+    dateOfBirth: patientEhr.dateOfBirth,
+    conditions: patientEhr.conditions,
+    medications: patientEhr.medications,
+    labResults: patientEhr.labResults,
+    allergies: patientEhr.allergies,
     pendingConsultationCount: 1
   };
 
-  const isManualRequired = backendConsultation?.validation_status === 'manual_required' || consultation?.validationStatus === 'manual_required';
-  const originalDraftText = (backendConsultation?.ai_draft?.sentences ? backendConsultation.ai_draft.sentences.map(s => s.text).join(' ') : consultation?.aiDraft?.content) || '';
+  const isManualRequired = backendConsultation.validation_status === 'manual_required';
+  const isPendingReview = backendConsultation.thread_status === 'awaiting_doctor' && !backendConsultation.doctor_action;
+  const originalDraftText = backendConsultation.ai_draft?.sentences?.map(s => s.text).join(' ') || '';
   const isEdited = draftContent.trim() !== originalDraftText.trim();
 
-  const handleApprove = async (isNext: boolean) => {
-    const durationSeconds = Math.max(1, Math.round((Date.now() - reviewStartTime) / 1000));
-    const catsPayload: Record<string, number> = {};
-    EDIT_CATEGORY_OPTIONS.forEach(c => {
-      catsPayload[c.id] = selectedCategories[c.id] ? 1 : 0;
-    });
+  // D7 eligibility gate (approved design): recommendations require a
+  // clinician-approved thread (doctor_action 'approved'/'edited') and must
+  // never enter routine scheduling for red-flag overrides or urgent cases.
+  const isAppointmentEligible =
+    ['approved', 'delivered'].includes(backendConsultation.thread_status) &&
+    ['approved', 'edited'].includes(backendConsultation.doctor_action ?? '') &&
+    !backendConsultation.is_red_flag_override &&
+    backendConsultation.urgency_final !== 'urgent';
 
-    if (!Object.values(catsPayload).some(v => v === 1)) {
-      catsPayload[isEdited ? 'factual_correction' : 'no_change'] = 1;
-    }
+  const apptHasAnyTimeInput = Boolean(apptProposedAt) || apptWindow.trim().length > 0;
 
+  const openAppointmentDialog = () => {
+    setApptProposedAt('');
+    setApptWindow('');
+    setApptNote('');
+    setIsApptDialogOpen(true);
+  };
+
+  const handleCreateAppointment = async () => {
+    if (isApptSubmitting) return;
+    const window = apptWindow.trim();
+    if (!apptProposedAt && !window) return;
+    setIsApptSubmitting(true);
     try {
-      await consultationApi.submitReview(id!, {
-        doctor_action: isEdited ? 'edited' : 'approved',
-        final_response: draftContent,
-        edit_categories: catsPayload,
-        doctor_review_seconds: durationSeconds,
-      });
-      await consultationApi.deliverConsultation(id!);
-    } catch (apiErr) {
-      console.warn('Backend review/deliver API call skipped or offline:', apiErr);
+      // datetime-local gives the viewer's wall-clock time; toISOString sends
+      // the absolute instant (backend TIMESTAMPTZ) — no timezone is invented.
+      const payload: AppointmentRecommendationPayload = {};
+      if (apptProposedAt) payload.proposed_start_at = new Date(apptProposedAt).toISOString();
+      if (window) payload.follow_up_window = window;
+      if (apptNote.trim()) payload.recommendation_note = apptNote.trim();
+      const created = await appointmentApi.recommendForConsultation(backendConsultation!.id, payload);
+      setAppointment(created);
+      setAppointmentState('ready');
+      setAppointmentError(null);
+      setIsApptDialogOpen(false);
+      toast.success('Follow-up recommendation saved. The patient will see it in their portal.');
+    } catch (err) {
+      // 409 (duplicate) / 409 (guard) / 403 keep the honest backend message.
+      toast.error(err instanceof Error ? err.message : 'The recommendation was not saved');
+    } finally {
+      setIsApptSubmitting(false);
     }
+  };
 
-    approveConsultation(id!, draftContent, isEdited ? 'factual_correction' : 'no_change');
-    toast.success('Consultation approved & delivered to patient');
-    
-    if (isNext) {
-      const next = pendingQueue.find(c => c.id !== id);
-      if (next) {
-        navigate(`/reviews/${next.id}`);
-        toast('Moved to next request');
+  const handleCancelAppointment = async () => {
+    if (!appointment || isApptSubmitting) return;
+    setIsApptSubmitting(true);
+    try {
+      const updated = await appointmentApi.cancel(appointment.appointment_id);
+      setAppointment(updated);
+      toast.success('Recommendation cancelled');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Cancellation was not saved');
+    } finally {
+      setIsApptSubmitting(false);
+    }
+  };
+
+  const handleApprove = async (isNext: boolean) => {
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      const durationSeconds = Math.max(1, Math.round((Date.now() - reviewStartTime) / 1000));
+      const catsPayload: Record<string, number> = {};
+      EDIT_CATEGORY_OPTIONS.forEach(c => {
+        catsPayload[c.id] = selectedCategories[c.id] ? 1 : 0;
+      });
+
+      if (!Object.values(catsPayload).some(v => v === 1)) {
+        catsPayload[isEdited ? 'factual_correction' : 'no_change'] = 1;
+      }
+
+      let savedReview;
+      try {
+        savedReview = await consultationApi.submitReview(id!, {
+          doctor_action: isEdited ? 'edited' : 'approved',
+          final_response: draftContent,
+          edit_categories: catsPayload,
+          doctor_review_seconds: durationSeconds,
+        });
+      } catch (apiErr) {
+        toast.error(apiErr instanceof Error ? apiErr.message : 'Review was not saved');
+        return;
+      }
+
+      setBackendConsultation(current => current ? {
+        ...current,
+        thread_status: savedReview.thread_status,
+        doctor_action: savedReview.doctor_action,
+        final_response: savedReview.final_response,
+      } : current);
+      try {
+        const released = await consultationApi.deliverConsultation(id!);
+        setBackendConsultation(current => current ? { ...current, thread_status: released.thread_status, delivered_at: released.delivered_at } : current);
+      } catch (apiErr) {
+        toast.error(`Review was saved, but the response was not released: ${apiErr instanceof Error ? apiErr.message : 'delivery unavailable'}`);
+        return;
+      }
+
+      toast.success('Response approved and released in the patient portal');
+
+      if (isNext) {
+        navigate('/reviews');
       } else {
         navigate('/reviews');
       }
-    } else {
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleReleaseApproved = async () => {
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      const released = await consultationApi.deliverConsultation(id!);
+      setBackendConsultation(current => current ? { ...current, thread_status: released.thread_status, delivered_at: released.delivered_at } : current);
+      toast.success('Approved response released in the patient portal');
       navigate('/reviews');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Response was not released');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleReject = async () => {
+    if (isSubmitting) return;
+    setIsSubmitting(true);
     try {
       await consultationApi.submitReview(id!, {
         doctor_action: 'rejected',
         reject_reason: rejectReason,
       });
     } catch (apiErr) {
-      console.warn('Backend reject API call skipped or offline:', apiErr);
+      toast.error(apiErr instanceof Error ? apiErr.message : 'Rejection was not saved');
+      return;
+    } finally {
+      setIsSubmitting(false);
     }
 
-    rejectConsultation(id!, rejectReason, rejectNote);
-    toast.success('Consultation rejected');
+    toast.success('Consultation rejection saved');
     navigate('/reviews');
-  };
-
-  const handleSaveDraft = () => {
-    saveDraft(id!, draftContent);
-    toast.success('Draft saved');
   };
 
   return (
@@ -230,7 +364,7 @@ export function ConsultationReviewPage() {
           <div className="flex justify-between items-start mb-6">
             <div>
               <h2 className="text-xl font-bold text-text-navy">{effectivePatient.firstName} {effectivePatient.lastName}</h2>
-              <p className="text-sm text-text-muted">{effectivePatient.age}y • {effectivePatient.gender} • ID: {effectivePatient.id.slice(0, 16)}</p>
+              <p className="text-sm text-text-muted">{effectivePatient.age ?? 'Age unavailable'} • {effectivePatient.gender || 'Gender unavailable'} • ID: {effectivePatient.id}</p>
             </div>
             <Link to={`/patients/${effectivePatient.id}`} className="text-primary hover:text-blue-700">
               <ExternalLink className="w-5 h-5" />
@@ -243,6 +377,7 @@ export function ConsultationReviewPage() {
               {effectivePatient.conditions.map(c => (
                 <li key={c.id} className="text-sm text-text-navy bg-gray-50 px-2 py-1 rounded">{c.description}</li>
               ))}
+              {effectivePatient.conditions.length === 0 && <li className="text-xs text-text-muted">No condition records returned; not a negative finding.</li>}
             </ul>
           </div>
 
@@ -251,9 +386,10 @@ export function ConsultationReviewPage() {
             <ul className="space-y-1">
               {effectivePatient.medications.map(m => (
                 <li key={m.id} className="text-sm text-text-navy bg-gray-50 px-2 py-1 rounded">
-                  {m.name} {m.dosage}
+                  {m.name || 'Name unavailable'} · dose {m.dosage || 'unavailable'} · frequency {m.frequency || 'unavailable'}
                 </li>
               ))}
+              {effectivePatient.medications.length === 0 && <li className="text-xs text-text-muted">No medication records returned; medication status is unavailable.</li>}
             </ul>
           </div>
 
@@ -265,54 +401,44 @@ export function ConsultationReviewPage() {
                   <div key={lab.id} className="p-3 border border-border-subtle rounded-md bg-white">
                     <div className="flex justify-between items-center mb-1">
                       <span className="text-sm font-medium text-text-navy truncate max-w-[180px]">{lab.testName}</span>
-                      <span className="text-xs text-text-muted">{lab.date || 'Recent'}</span>
+                       <span className="text-xs text-text-muted">{lab.date || 'Date unavailable'}</span>
                     </div>
                     <div className="flex items-baseline justify-between">
                       <div className="flex items-baseline space-x-2">
                         <span className={cn("text-lg font-bold", lab.isOutOfRange ? "text-urgent" : "text-text-navy")}>
                           {lab.value} {lab.unit}
                         </span>
-                        {lab.referenceMin !== undefined && lab.referenceMax !== undefined && (
+                         {lab.referenceMin != null && lab.referenceMax != null && (
                           <span className="text-[11px] text-text-muted font-mono">
                             [{lab.referenceMin}-{lab.referenceMax}]
                           </span>
                         )}
                       </div>
-                      {lab.isOutOfRange && (
+                       {lab.isOutOfRange === true && (
                         <span className="text-[10px] bg-red-100 text-urgent px-1.5 py-0.5 rounded font-bold uppercase">
                           Abnormal
                         </span>
-                      )}
+                       )}
+                       {lab.isOutOfRange == null && <span className="text-[10px] text-text-muted">Flag unavailable</span>}
                     </div>
                   </div>
                 ))}
               </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="p-3 border border-border-subtle rounded-md">
-                  <div className="flex justify-between items-center mb-1">
-                    <span className="text-sm font-medium">Creatinine</span>
-                    <span className="text-xs text-text-muted">Aug 10, 2023</span>
-                  </div>
-                  <div className="flex items-baseline space-x-2">
-                    <span className="text-lg font-bold text-urgent">1.4 mg/dL</span>
-                    <span className="text-xs text-text-muted line-through">1.2</span>
-                    <ArrowUpRight className="w-4 h-4 text-urgent" />
-                  </div>
-                </div>
-                <div className="p-3 border border-border-subtle rounded-md">
-                  <div className="flex justify-between items-center mb-1">
-                    <span className="text-sm font-medium">eGFR</span>
-                    <span className="text-xs text-text-muted">Aug 10, 2023</span>
-                  </div>
-                  <div className="flex items-baseline space-x-2">
-                    <span className="text-lg font-bold text-urgent">47</span>
-                    <span className="text-xs text-text-muted line-through">51</span>
-                    <ArrowDownRight className="w-4 h-4 text-urgent" />
-                  </div>
-                </div>
-              </div>
-            )}
+            ) : <p className="text-xs text-text-muted">No recent laboratory records were returned. This is not a negative clinical finding.</p>}
+          </div>
+
+          <div className="mt-6">
+            <h3 className="text-sm font-semibold text-text-muted uppercase mb-2">Allergy information</h3>
+            {patientEhr.allergies.length ? patientEhr.allergies.slice(0, 5).map(a => <div key={a.id} className="text-sm text-text-navy bg-gray-50 px-2 py-1 rounded mb-1">{a.description || 'Description unavailable'} · severity {a.severity || 'unavailable'}</div>) : <p className="text-xs text-text-muted">No allergy records returned; this does not establish NKDA.</p>}
+          </div>
+
+          <div className="mt-6">
+            <h3 className="text-sm font-semibold text-text-muted uppercase mb-2">Recent clinical events</h3>
+            {patientEhr.encounters.slice(0, 3).map(e => <div key={e.id} className="text-xs text-text-navy bg-gray-50 px-2 py-2 rounded mb-1"><b>{e.date || 'Date unavailable'}</b> · {e.description || e.encounterClass || 'Encounter description unavailable'}</div>)}
+            {patientEhr.procedures.slice(0, 2).map(p => <div key={p.id} className="text-xs text-text-navy bg-gray-50 px-2 py-2 rounded mb-1"><b>{p.date || 'Date unavailable'}</b> · {p.description || 'Procedure description unavailable'}</div>)}
+            {patientEhr.carePlans.slice(0, 2).map(p => <div key={p.id} className="text-xs text-text-navy bg-gray-50 px-2 py-2 rounded mb-1">Care plan: {p.description || 'description unavailable'} · {p.startDate || 'date unavailable'}</div>)}
+            {patientEhr.immunizations.slice(0, 2).map(i => <div key={i.id} className="text-xs text-text-navy bg-gray-50 px-2 py-2 rounded mb-1">Immunization: {i.description || 'description unavailable'} · {i.date || 'date unavailable'}</div>)}
+            {patientEhr.encounters.length + patientEhr.procedures.length + patientEhr.carePlans.length + patientEhr.immunizations.length === 0 && <p className="text-xs text-text-muted">No recent event records returned.</p>}
           </div>
         </div>
 
@@ -327,10 +453,17 @@ export function ConsultationReviewPage() {
               </span>
               <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold uppercase ${
                 effectiveConsultation.threadStatus === 'patient_replied' ? 'bg-purple-100 text-purple-700' :
-                effectiveConsultation.status === 'approved' ? 'bg-green-100 text-success' : 'bg-yellow-100 text-warning'
+                effectiveConsultation.threadStatus === 'approved' || effectiveConsultation.threadStatus === 'delivered' ? 'bg-green-100 text-success' :
+                effectiveConsultation.threadStatus === 'rejected' ? 'bg-red-100 text-urgent' : 'bg-yellow-100 text-warning'
               }`}>
-                {effectiveConsultation.threadStatus === 'patient_replied' ? 'Patient Follow-Up Replied' : effectiveConsultation.status}
+                 {String(effectiveConsultation.threadStatus).replace('_', ' ')}
               </span>
+            </div>
+
+            <div className="bg-white p-4 rounded-lg border border-border-subtle">
+              <h3 className="text-xs font-bold text-text-muted uppercase mb-2">Relevant retrieved EHR evidence</h3>
+              {backendConsultation.ehr_chunks?.length ? backendConsultation.ehr_chunks.map(chunk => <div key={chunk.stable_eid} className="text-xs text-text-navy py-2 border-b border-border-subtle"><b>{chunk.label}</b>: {chunk.display_value || 'Value unavailable'} · {chunk.date_str || 'date unavailable'}</div>) : <p className="text-xs text-text-muted">No query-relevant EHR chunks were stored for this consultation.</p>}
+              {(backendConsultation.missing_context_flag || backendConsultation.patient_ehr_mismatch_flag || backendConsultation.skip_reason) && <div className="mt-3 bg-amber-50 border border-amber-200 rounded p-2 text-xs text-warning">Safety/context flags: {[backendConsultation.skip_reason, backendConsultation.missing_context_flag ? 'missing context' : null, backendConsultation.patient_ehr_mismatch_flag ? 'patient/EHR mismatch' : null].filter(Boolean).join(', ')}</div>}
             </div>
 
             {/* Messages Feed */}
@@ -339,7 +472,7 @@ export function ConsultationReviewPage() {
             ]).map((msg, index) => (
               <div key={msg.id || index} className={`flex flex-col ${msg.role === 'patient' ? 'items-start max-w-lg' : 'items-end max-w-lg ml-auto'}`}>
                 <span className="text-xs text-text-muted mb-1 px-1">
-                  {msg.role === 'patient' ? `${effectivePatient.firstName} (Patient)` : 'Dr. Amelia Smith (Doctor)'} • {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                   {msg.role === 'patient' ? `${effectivePatient.firstName} (Patient)` : `${clinician?.name || 'Clinician'} (Clinician)`} • {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </span>
                 <div className={`p-4 rounded-2xl shadow-sm border text-sm leading-relaxed ${
                   msg.role === 'patient' 
@@ -354,10 +487,10 @@ export function ConsultationReviewPage() {
             {/* System Status Indicators */}
             <div className="flex flex-col items-center justify-center py-4 space-y-2">
               <div className="flex items-center text-xs text-text-muted bg-white px-3 py-1 rounded-full border border-border-subtle">
-                <CheckCircle2 className="w-3 h-3 text-success mr-1" /> Full thread history & patient context retrieved
+                <CheckCircle2 className="w-3 h-3 text-success mr-1" /> Authorized patient context loaded
               </div>
               <div className="flex items-center text-xs text-text-muted bg-white px-3 py-1 rounded-full border border-border-subtle">
-                <CheckCircle2 className="w-3 h-3 text-success mr-1" /> RAG medical knowledge retrieved
+                {backendConsultation.kb_chunks?.length ? <><CheckCircle2 className="w-3 h-3 text-success mr-1" /> Retrieved evidence available</> : <><AlertCircle className="w-3 h-3 text-warning mr-1" /> Retrieved evidence unavailable</>}
               </div>
             </div>
           </div>
@@ -392,7 +525,7 @@ export function ConsultationReviewPage() {
                   AI Draft Suppressed (Clinical Safety Gate)
                 </div>
                 <p className="text-xs text-text-navy leading-relaxed">
-                  Automated draft did not pass clinical NLI faithfulness validation or triggered a red-flag safety rule. Direct clinician drafting is required.
+                   Automated drafting is blocked. Reason: {backendConsultation.skip_reason?.replace(/_/g, ' ') || 'validation gate did not pass'}. Direct clinician drafting is required.
                 </p>
               </div>
             )}
@@ -402,7 +535,7 @@ export function ConsultationReviewPage() {
               <div className="bg-gray-50 border border-border-subtle rounded-lg p-2.5 mb-3 text-xs space-y-1">
                 <div className="flex justify-between items-center text-text-muted">
                   <span className="flex items-center"><Cpu className="w-3.5 h-3.5 mr-1 text-primary" /> Architecture</span>
-                  <span className="font-mono text-text-navy font-semibold">{backendConsultation.llm_model || 'Local LLM'} • {backendConsultation.ablation_arm || 'full'}</span>
+                   <span className="font-mono text-text-navy font-semibold">{backendConsultation.llm_model || 'Model unavailable'} • {backendConsultation.ablation_arm || 'configuration unavailable'}</span>
                 </div>
                 {backendConsultation.faithfulness_score !== undefined && backendConsultation.faithfulness_score !== null && (
                   <div className="flex justify-between items-center text-text-muted">
@@ -419,7 +552,7 @@ export function ConsultationReviewPage() {
                 <div>
                   <div className="flex items-center justify-between pb-2 mb-3 border-b border-blue-200/60">
                     <span className="text-xs font-semibold text-text-muted flex items-center">
-                      <FileText className="w-3.5 h-3.5 mr-1 text-primary" /> Qwen3 Draft Output
+                       <FileText className="w-3.5 h-3.5 mr-1 text-primary" /> Response Draft
                     </span>
                     <span className="text-[11px] text-text-muted font-mono">{draftContent.length} chars</span>
                   </div>
@@ -476,13 +609,10 @@ export function ConsultationReviewPage() {
                       Done Editing
                     </button>
                     <button
-                      onClick={() => {
-                        handleSaveDraft();
-                        setIsEditing(false);
-                      }}
+                      onClick={() => setIsEditing(false)}
                       className="px-3.5 py-1.5 bg-primary text-white hover:bg-blue-700 rounded-lg text-xs font-bold flex items-center shadow-sm"
                     >
-                      <Save className="w-3.5 h-3.5 mr-1" /> Save Edit
+                      Done Editing
                     </button>
                   </div>
                 </div>
@@ -503,16 +633,81 @@ export function ConsultationReviewPage() {
                 ))}
               </div>
             </div>
+
+            {/* Follow-up appointment recommendation (authorized v1 workflow) */}
+            {isAppointmentEligible && (
+              <div className="mt-4 pt-4 border-t border-border-subtle">
+                <h3 className="text-xs font-bold text-text-muted uppercase tracking-wider mb-3">Follow-up Appointment</h3>
+                {appointmentState === 'loading' && (
+                  <p className="text-xs text-text-muted">Checking for an existing appointment recommendation…</p>
+                )}
+                {appointmentState === 'error' && (
+                  <div className="text-xs text-urgent bg-red-50 border border-urgent/30 rounded-lg p-3 space-y-2">
+                    <p className="font-bold">Appointment recommendation status unavailable</p>
+                    <p>{appointmentError}</p>
+                    <button
+                      onClick={() => void loadAppointment()}
+                      className="px-3 py-1.5 bg-white border border-urgent text-urgent rounded-md font-semibold hover:bg-red-50"
+                    >
+                      Try again
+                    </button>
+                  </div>
+                )}
+                {appointmentState === 'ready' && appointment === null && (
+                  <div className="text-xs text-text-muted">
+                    <p>No appointment recommendation has been created for this consultation.</p>
+                    <button
+                      onClick={openAppointmentDialog}
+                      className="mt-3 px-3 py-2 bg-primary text-white rounded-md text-xs font-bold flex items-center hover:bg-blue-700"
+                    >
+                      <Clock className="w-4 h-4 mr-2" /> Propose follow-up appointment
+                    </button>
+                  </div>
+                )}
+                {appointmentState === 'ready' && appointment && (
+                  <div className="space-y-2">
+                    <div className="flex items-center flex-wrap gap-2">
+                      <span className={cn('px-2.5 py-0.5 rounded-full text-xs font-bold uppercase', APPOINTMENT_STATUS_CHIP[appointment.status].className)}>
+                        {APPOINTMENT_STATUS_CHIP[appointment.status].label}
+                      </span>
+                    </div>
+                    <p className="text-sm text-text-navy">{formatAppointmentTime(appointment)}</p>
+                    {appointment.recommendation_note && (
+                      <p className="text-xs text-text-muted">Reason: {appointment.recommendation_note}</p>
+                    )}
+                    {appointment.patient_response_note && (
+                      <p className="text-xs text-text-muted italic">Patient note: {appointment.patient_response_note}</p>
+                    )}
+                    <p className="text-[11px] text-text-muted">
+                      Recommended {new Date(appointment.recommended_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                      {appointment.patient_responded_at
+                        ? ` · patient responded ${new Date(appointment.patient_responded_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`
+                        : ''}
+                    </p>
+                    {(appointment.status === 'recommended' || appointment.status === 'patient_confirmed') && (
+                      <button
+                        onClick={() => void handleCancelAppointment()}
+                        disabled={isApptSubmitting}
+                        className="px-3 py-2 text-urgent border border-urgent rounded-md text-xs font-semibold hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        Cancel recommendation
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
       </div>
 
       {/* Sticky Action Bar */}
-      <div className="bg-white border-t border-border-subtle p-4 shrink-0 flex justify-between items-center">
+       {isPendingReview ? <div className="bg-white border-t border-border-subtle p-4 shrink-0 flex justify-between items-center">
         <button 
           onClick={() => setIsRejectOpen(true)}
-          className="px-4 py-2 text-urgent border border-urgent rounded-md hover:bg-red-50 font-medium transition-colors"
+          disabled={isSubmitting}
+          className="px-4 py-2 text-urgent border border-urgent rounded-md hover:bg-red-50 font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           Reject...
         </button>
@@ -526,29 +721,28 @@ export function ConsultationReviewPage() {
             </button>
           ) : (
             <button 
-              onClick={() => {
-                handleSaveDraft();
-                setIsEditing(false);
-              }}
+              onClick={() => setIsEditing(false)}
               className="px-4 py-2 text-text-navy bg-gray-100 rounded-md hover:bg-gray-200 font-medium transition-colors flex items-center"
             >
-              <Save className="w-4 h-4 mr-2 text-primary" /> Save Edit
+              Done Editing
             </button>
           )}
           <button 
             onClick={() => setIsApproveOpen(true)}
-            className="px-4 py-2 text-primary border border-primary rounded-md hover:bg-blue-50 font-semibold transition-colors"
+            disabled={isSubmitting}
+            className="px-4 py-2 text-primary border border-primary rounded-md hover:bg-blue-50 font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Approve
           </button>
           <button 
             onClick={() => handleApprove(true)}
-            className="px-4 py-2 text-white bg-primary rounded-md hover:bg-blue-700 font-bold transition-colors shadow-sm flex items-center"
+            disabled={isSubmitting}
+            className="px-4 py-2 text-white bg-primary rounded-md hover:bg-blue-700 font-bold transition-colors shadow-sm flex items-center disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <CheckCircle2 className="w-4 h-4 mr-2" /> Approve & Send
+             <CheckCircle2 className="w-4 h-4 mr-2" /> Approve & Release
           </button>
-        </div>
-      </div>
+         </div>
+       </div> : backendConsultation.thread_status === 'approved' ? <div className="bg-white border-t border-border-subtle p-4 flex items-center justify-between"><span className="text-sm text-text-muted">Review is approved but not yet released.</span><button onClick={handleReleaseApproved} disabled={isSubmitting} className="px-4 py-2 text-white bg-primary rounded-md font-bold disabled:opacity-50 disabled:cursor-not-allowed">Release to Patient Portal</button></div> : <div className="bg-white border-t border-border-subtle p-4 text-sm text-text-muted">Review state: <b>{backendConsultation.thread_status}</b>{backendConsultation.doctor_action ? ` · clinician action: ${backendConsultation.doctor_action}` : ''}. No further review transition is available.</div>}
 
       {/* Approve Modal with 12 Clinical Edit Categories */}
       <Dialog open={isApproveOpen} onClose={() => setIsApproveOpen(false)} className="relative z-50">
@@ -556,12 +750,12 @@ export function ConsultationReviewPage() {
         <div className="fixed inset-0 flex w-screen items-center justify-center p-4">
           <Dialog.Panel className="mx-auto max-w-xl rounded-xl bg-white p-6 shadow-xl w-full">
             <Dialog.Title className="text-lg font-bold text-text-navy mb-2 flex items-center justify-between">
-              <span>Confirm & Deliver Response</span>
+               <span>Confirm & Release Response</span>
               <span className="text-xs font-normal text-text-muted">ID: {effectiveConsultation.id.slice(0, 12)}</span>
             </Dialog.Title>
             
             <p className="text-xs text-text-muted mb-3">
-              Review final response and classify any clinical modifications. The response will be delivered directly to the patient app.
+               Review the final response and classify any clinical modifications. The approved response will be released in the patient portal.
             </p>
 
             <div className="text-xs text-text-navy bg-bg-app p-3 rounded-lg mb-4 whitespace-pre-wrap max-h-36 overflow-y-auto border border-border-subtle">
@@ -600,8 +794,8 @@ export function ConsultationReviewPage() {
 
             <div className="flex justify-end space-x-3 pt-2 border-t border-border-subtle">
               <button onClick={() => setIsApproveOpen(false)} className="px-4 py-2 text-text-muted hover:bg-gray-100 rounded-md text-sm font-medium">Cancel</button>
-              <button onClick={() => { setIsApproveOpen(false); handleApprove(false); }} className="px-4 py-2 bg-primary text-white rounded-md hover:bg-blue-700 text-sm font-bold shadow-sm">
-                Approve & Deliver to Patient
+              <button onClick={() => { setIsApproveOpen(false); handleApprove(false); }} disabled={isSubmitting} className="px-4 py-2 bg-primary text-white rounded-md hover:bg-blue-700 text-sm font-bold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed">
+                 Approve & Release to Portal
               </button>
             </div>
           </Dialog.Panel>
@@ -628,20 +822,83 @@ export function ConsultationReviewPage() {
                   <option value="other">Other</option>
                 </select>
               </div>
-              <div>
-                <label className="block text-sm font-medium text-text-navy mb-1">Additional Notes (Optional)</label>
-                <textarea 
-                  value={rejectNote} 
-                  onChange={e => setRejectNote(e.target.value)}
-                  className="w-full border-border-subtle rounded-md shadow-sm focus:border-urgent focus:ring-urgent p-3 border text-black resize-none"
-                  rows={3}
-                />
-              </div>
             </div>
 
             <div className="flex justify-end space-x-3">
               <button onClick={() => setIsRejectOpen(false)} className="px-4 py-2 text-text-muted hover:bg-gray-100 rounded-md">Cancel</button>
-              <button onClick={() => { setIsRejectOpen(false); handleReject(); }} className="px-4 py-2 bg-urgent text-white rounded-md hover:bg-red-700">Reject</button>
+              <button onClick={() => { setIsRejectOpen(false); handleReject(); }} disabled={isSubmitting} className="px-4 py-2 bg-urgent text-white rounded-md hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed">Reject</button>
+            </div>
+          </Dialog.Panel>
+        </div>
+      </Dialog>
+
+      {/* Propose Follow-up Appointment Modal (authorized v1 workflow) */}
+      <Dialog open={isApptDialogOpen} onClose={() => !isApptSubmitting && setIsApptDialogOpen(false)} className="relative z-50">
+        <div className="fixed inset-0 bg-black/30" aria-hidden="true" />
+        <div className="fixed inset-0 flex w-screen items-center justify-center p-4">
+          <Dialog.Panel className="mx-auto max-w-md rounded-xl bg-white p-6 shadow-xl w-full">
+            <Dialog.Title className="text-lg font-bold text-text-navy mb-2 flex items-center">
+              <Clock className="w-5 h-5 mr-2 text-primary" /> Propose Follow-up Appointment
+            </Dialog.Title>
+
+            <p className="text-xs text-text-muted mb-4">
+              One recommendation per consultation. The patient confirms or declines in their portal.
+              A confirmation records an intention inside CarePilot — CarePilot does not book times with a clinic or calendar.
+            </p>
+
+            <div className="space-y-4 mb-4">
+              <div>
+                <label className="block text-sm font-medium text-text-navy mb-1">Proposed date &amp; time (optional)</label>
+                <input
+                  type="datetime-local"
+                  value={apptProposedAt}
+                  onChange={e => setApptProposedAt(e.target.value)}
+                  className="w-full border border-border-subtle rounded-md py-2 px-3 text-sm text-black focus:border-primary focus:ring-primary"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-text-navy mb-1">Suggested window (optional, max 100 characters)</label>
+                <input
+                  type="text"
+                  value={apptWindow}
+                  maxLength={100}
+                  placeholder="e.g. within 2 weeks"
+                  onChange={e => setApptWindow(e.target.value)}
+                  className="w-full border border-border-subtle rounded-md py-2 px-3 text-sm text-black focus:border-primary focus:ring-primary"
+                />
+                <p className="text-[11px] text-text-muted mt-1">
+                  Free-text window; the patient sees it exactly as written, never as a calendar entry.
+                </p>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-text-navy mb-1">Reason shown to patient (optional)</label>
+                <textarea
+                  value={apptNote}
+                  onChange={e => setApptNote(e.target.value)}
+                  rows={2}
+                  className="w-full border border-border-subtle rounded-md py-2 px-3 text-sm text-black focus:border-primary focus:ring-primary"
+                />
+              </div>
+              {!apptHasAnyTimeInput && (
+                <p className="text-xs text-urgent">Provide a proposed date/time or a suggested window.</p>
+              )}
+            </div>
+
+            <div className="flex justify-end space-x-3 pt-2 border-t border-border-subtle">
+              <button
+                onClick={() => setIsApptDialogOpen(false)}
+                disabled={isApptSubmitting}
+                className="px-4 py-2 text-text-muted hover:bg-gray-100 rounded-md text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => void handleCreateAppointment()}
+                disabled={isApptSubmitting || !apptHasAnyTimeInput}
+                className="px-4 py-2 bg-primary text-white rounded-md hover:bg-blue-700 text-sm font-bold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isApptSubmitting ? 'Saving…' : 'Save recommendation'}
+              </button>
             </div>
           </Dialog.Panel>
         </div>
