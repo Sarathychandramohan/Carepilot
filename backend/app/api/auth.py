@@ -1,4 +1,4 @@
-"""Local demo login endpoint. Not production identity management."""
+"""Local demo login, token refresh, and profile update endpoints."""
 from __future__ import annotations
 
 import hashlib
@@ -8,7 +8,19 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from backend.app.core.auth import create_access_token, verify_password
+from backend.app.core.auth import (
+    CLINICIAN_ROLES,
+    Principal,
+    REFRESH_TOKEN_TTL_MINUTES,
+    create_access_token,
+    create_refresh_token,
+    decode_refresh_token,
+    get_current_principal,
+    hash_password,
+    verify_password,
+)
+from backend.app.core.rate_limit import rate_limit
+from backend.app.core.settings import settings
 from backend.app.db.models_v3 import User
 from backend.app.db.session import get_db
 
@@ -29,8 +41,10 @@ class LoginRequest(BaseModel):
 
 class LoginResponse(BaseModel):
     access_token: str
+    refresh_token: str
     token_type: str = "bearer"
     expires_in_seconds: int
+    refresh_expires_in_seconds: int
     user_id: int
     username: str
     full_name: str | None
@@ -38,7 +52,39 @@ class LoginResponse(BaseModel):
     patient_id: str | None
 
 
-@router.post("/login", response_model=LoginResponse)
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=10, max_length=4096)
+
+
+class ProfileUpdateRequest(BaseModel):
+    full_name: str | None = Field(default=None, min_length=1, max_length=255)
+    current_password: str | None = Field(default=None, min_length=1, max_length=1024)
+    new_password: str | None = Field(default=None, min_length=8, max_length=1024)
+
+
+class ProfileUpdateResponse(BaseModel):
+    user_id: int
+    username: str
+    full_name: str | None
+    role: str
+    password_updated: bool
+
+
+def _build_login_response(user: User, role: str) -> LoginResponse:
+    return LoginResponse(
+        access_token=create_access_token(user.id),
+        refresh_token=create_refresh_token(user.id),
+        expires_in_seconds=settings.auth_token_ttl_minutes * 60,
+        refresh_expires_in_seconds=REFRESH_TOKEN_TTL_MINUTES * 60,
+        user_id=user.id,
+        username=user.username,
+        full_name=user.full_name,
+        role=role,
+        patient_id=user.patient_id,
+    )
+
+
+@router.post("/login", response_model=LoginResponse, dependencies=[Depends(rate_limit("auth_login", 15, 60))])
 def login(req: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
     identifier = req.identifier.strip()
     user = db.query(User).filter(
@@ -51,18 +97,62 @@ def login(req: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
     if not verify_password(req.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid credentials")
     role = (user.role or "").strip().lower()
-    if role not in {"patient", "doctor", "clinician", "physician"}:
+    if role not in CLINICIAN_ROLES and role != "patient":
         raise HTTPException(status_code=403, detail="Account role is not authorized")
     if role == "patient" and not user.patient_id:
         raise HTTPException(status_code=403, detail="Patient account is not linked")
-    token = create_access_token(user.id)
-    from backend.app.core.settings import settings
-    return LoginResponse(
-        access_token=token,
-        expires_in_seconds=settings.auth_token_ttl_minutes * 60,
+    return _build_login_response(user, role)
+
+
+@router.post("/refresh", response_model=LoginResponse, dependencies=[Depends(rate_limit("auth_refresh", 30, 60))])
+def refresh_tokens(req: RefreshRequest, db: Session = Depends(get_db)) -> LoginResponse:
+    user_id = decode_refresh_token(req.refresh_token.strip())
+    user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid or inactive account")
+    role = (user.role or "").strip().lower()
+    if role not in CLINICIAN_ROLES and role != "patient":
+        raise HTTPException(status_code=403, detail="Account role is not authorized")
+    if role == "patient" and not user.patient_id:
+        raise HTTPException(status_code=403, detail="Patient account is not linked")
+    return _build_login_response(user, role)
+
+
+@router.patch("/profile", response_model=ProfileUpdateResponse)
+def update_profile(
+    req: ProfileUpdateRequest,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
+) -> ProfileUpdateResponse:
+    user = db.query(User).filter(User.id == principal.user_id, User.is_active.is_(True)).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Account not found")
+
+    if req.full_name is None and req.new_password is None:
+        raise HTTPException(status_code=422, detail="Provide full_name or new_password to update")
+
+    password_updated = False
+    if req.new_password is not None:
+        if not req.current_password:
+            raise HTTPException(status_code=422, detail="current_password is required to change password")
+        if not verify_password(req.current_password, user.password_hash):
+            raise HTTPException(status_code=401, detail="Current password is incorrect")
+        user.password_hash = hash_password(req.new_password)
+        password_updated = True
+
+    if req.full_name is not None:
+        cleaned_name = req.full_name.strip()
+        if not cleaned_name:
+            raise HTTPException(status_code=422, detail="full_name cannot be blank")
+        user.full_name = cleaned_name
+
+    db.commit()
+    db.refresh(user)
+
+    return ProfileUpdateResponse(
         user_id=user.id,
         username=user.username,
         full_name=user.full_name,
-        role=role,
-        patient_id=user.patient_id,
+        role=(user.role or "").strip().lower(),
+        password_updated=password_updated,
     )

@@ -11,6 +11,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import secrets
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, status
@@ -58,6 +59,13 @@ def verify_password(password: str, encoded: str | None) -> bool:
         return False
 
 
+def hash_password(password: str) -> str:
+    """Hash a password in the PBKDF2-SHA256 format expected by verify_password."""
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000).hex()
+    return f"pbkdf2:sha256:100000${salt}${digest}"
+
+
 def _b64encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -84,6 +92,9 @@ def _secret() -> bytes:
     return value.encode("utf-8")
 
 
+REFRESH_TOKEN_TTL_MINUTES = 60 * 24 * 7
+
+
 def create_access_token(user_id: int, *, now: dt.datetime | None = None) -> str:
     issued = now or dt.datetime.now(dt.timezone.utc)
     expires = issued + dt.timedelta(minutes=settings.auth_token_ttl_minutes)
@@ -92,13 +103,29 @@ def create_access_token(user_id: int, *, now: dt.datetime | None = None) -> str:
         "iat": int(issued.timestamp()),
         "exp": int(expires.timestamp()),
         "iss": settings.auth_token_issuer,
+        "typ": "access",
     }
     body = _b64encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode())
     signature = _b64encode(hmac.new(_secret(), body.encode(), hashlib.sha256).digest())
     return f"{body}.{signature}"
 
 
-def decode_access_token(token: str, *, now: dt.datetime | None = None) -> int:
+def create_refresh_token(user_id: int, *, now: dt.datetime | None = None) -> str:
+    issued = now or dt.datetime.now(dt.timezone.utc)
+    expires = issued + dt.timedelta(minutes=REFRESH_TOKEN_TTL_MINUTES)
+    payload = {
+        "sub": str(user_id),
+        "iat": int(issued.timestamp()),
+        "exp": int(expires.timestamp()),
+        "iss": settings.auth_token_issuer,
+        "typ": "refresh",
+    }
+    body = _b64encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode())
+    signature = _b64encode(hmac.new(_secret(), body.encode(), hashlib.sha256).digest())
+    return f"{body}.{signature}"
+
+
+def _decode_token(token: str, *, expected_type: str, now: dt.datetime | None = None) -> int:
     try:
         body, supplied_signature = token.split(".", 1)
         expected = _b64encode(hmac.new(_secret(), body.encode(), hashlib.sha256).digest())
@@ -108,15 +135,26 @@ def decode_access_token(token: str, *, now: dt.datetime | None = None) -> int:
         current = int((now or dt.datetime.now(dt.timezone.utc)).timestamp())
         if payload.get("iss") != settings.auth_token_issuer or current >= int(payload["exp"]):
             raise ValueError("expired or wrong issuer")
+        token_type = payload.get("typ", "access")
+        if token_type != expected_type:
+            raise ValueError("wrong token type")
         return int(payload["sub"])
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired access token",
+            detail=f"Invalid or expired {expected_type} token",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
+
+
+def decode_access_token(token: str, *, now: dt.datetime | None = None) -> int:
+    return _decode_token(token, expected_type="access", now=now)
+
+
+def decode_refresh_token(token: str, *, now: dt.datetime | None = None) -> int:
+    return _decode_token(token, expected_type="refresh", now=now)
 
 
 def get_current_principal(

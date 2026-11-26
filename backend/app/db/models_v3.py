@@ -642,3 +642,26 @@ class ConsultationReply(Base):
     created_at      = Column(DateTime, nullable=False, default=datetime.datetime.utcnow,
                              server_default=text("(now() AT TIME ZONE 'UTC')"))
 
+class PatientDocument(Base):
+    """Authorized patient-uploaded or clinical portal document metadata."""
+
+    __tablename__ = "patient_documents"
+    __table_args__ = (
+        Index(
+            "idx_patient_documents_patient_created",
+            "patient_id",
+            text("created_at DESC"),
+        ),
+    )
+
+    id                  = Column(String(36), primary_key=True)
+    patient_id          = Column(String(36), ForeignKey("patients.id"), nullable=False, index=True)
+    uploaded_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    filename            = Column(String(255), nullable=False)
+    content_type        = Column(String(120), nullable=False)
+    category            = Column(String(50), nullable=False, default="other")
+    size_bytes          = Column(Integer, nullable=False)
+    storage_path        = Column(Text, nullable=False)
+    created_at          = Column(DateTime, nullable=False, default=datetime.datetime.utcnow,
+                             server_default=text("(now() AT TIME ZONE 'UTC')"))
+

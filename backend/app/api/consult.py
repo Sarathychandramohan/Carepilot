@@ -22,6 +22,7 @@ import datetime
 from backend.app.db.models_v3 import Consultation, Patient
 from backend.app.db.session import get_db
 from backend.app.core.auth import Principal, require_clinician, require_patient
+from backend.app.core.rate_limit import rate_limit
 from backend.app.pipeline.orchestrator import run_pipeline
 from backend.app.pipeline.generate import (
     EDIT_CATEGORIES_TEMPLATE,
@@ -117,7 +118,7 @@ class DeliveryResponse(BaseModel):
 # Routes
 # ---------------------------------------------------------------------------
 
-@router.post("", response_model=ConsultResponse, status_code=201)
+@router.post("", response_model=ConsultResponse, status_code=201, dependencies=[Depends(rate_limit("consult_submit", 10, 60))])
 async def submit_consultation(
     req: ConsultRequest,
     db: Session = Depends(get_db),

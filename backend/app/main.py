@@ -28,6 +28,7 @@ from backend.app.api.auth import router as auth_router
 from backend.app.api.appointments import router as appointments_router
 from backend.app.api.analytics import router as analytics_router
 from backend.app.api.realtime import router as realtime_router
+from backend.app.api.documents import router as documents_router
 
 # FastAPI application for CarePilot AI Pipeline and Clinical Services
 app = FastAPI(
@@ -53,6 +54,7 @@ app.include_router(auth_router)
 app.include_router(appointments_router)
 app.include_router(analytics_router)
 app.include_router(realtime_router)
+app.include_router(documents_router)
 
 
 @app.get("/health")

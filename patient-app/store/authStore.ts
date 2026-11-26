@@ -3,7 +3,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_BASE_URL, setUnauthorizedHandler } from '../services/api/apiClient';
 
-interface AuthenticatedPatient {
+export interface AuthenticatedPatient {
   id: string;
   displayName: string;
   userId: number;
@@ -13,6 +13,7 @@ interface AuthState {
   user: AuthenticatedPatient | null;
   isAuthenticated: boolean;
   login: (email: string, pass: string) => Promise<void>;
+  updateDisplayName: (displayName: string) => void;
   logout: () => Promise<void>;
 }
 
@@ -20,6 +21,7 @@ interface AuthState {
 // valid (typically an expired token): clear it so route guards return to login.
 setUnauthorizedHandler(() => {
   AsyncStorage.removeItem('carepilot:access-token').catch(() => undefined);
+  AsyncStorage.removeItem('carepilot:refresh-token').catch(() => undefined);
   useAuthStore.setState({ user: null, isAuthenticated: false });
 });
 
@@ -38,6 +40,9 @@ export const useAuthStore = create<AuthState>()(
         const data = await response.json();
         if (data.role !== 'patient' || !data.patient_id) throw new Error('Patient account required');
         await AsyncStorage.setItem('carepilot:access-token', data.access_token);
+        if (data.refresh_token) {
+          await AsyncStorage.setItem('carepilot:refresh-token', data.refresh_token);
+        }
         set({
           user: {
             id: data.patient_id,
@@ -47,14 +52,18 @@ export const useAuthStore = create<AuthState>()(
           isAuthenticated: true,
         });
       },
+      updateDisplayName: (displayName) => {
+        set((state) => (state.user ? { user: { ...state.user, displayName } } : state));
+      },
       logout: async () => {
         await AsyncStorage.removeItem('carepilot:access-token');
+        await AsyncStorage.removeItem('carepilot:refresh-token');
         set({ user: null, isAuthenticated: false });
-      }
+      },
     }),
     {
       name: 'auth-storage',
-      storage: createJSONStorage(() => AsyncStorage)
+      storage: createJSONStorage(() => AsyncStorage),
     }
   )
 );
