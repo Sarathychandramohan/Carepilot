@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Search, AlertOctagon } from 'lucide-react';
 import { UrgencyLevel, ConsultationStatus, Consultation } from '../types';
 import { consultationApi } from '../services/api/consultationApi';
+import { API_BASE_URL } from '../services/api/apiClient';
 
 export function QueuePage() {
   const navigate = useNavigate();
@@ -43,10 +44,28 @@ export function QueuePage() {
     };
 
     loadQueue();
-    const interval = setInterval(loadQueue, 5000);
+    const interval = setInterval(loadQueue, 15000);
+
+    let ws: WebSocket | null = null;
+    const token = localStorage.getItem('carepilot:access-token');
+    if (token) {
+      try {
+        const wsBase = API_BASE_URL.replace(/^http/, 'ws');
+        ws = new WebSocket(`${wsBase}/ws/queue?token=${encodeURIComponent(token)}`);
+        ws.onmessage = () => {
+          if (isMounted) void loadQueue();
+        };
+      } catch {
+        // Fallback polling remains active
+      }
+    }
+
     return () => {
       isMounted = false;
       clearInterval(interval);
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close();
+      }
     };
   }, []);
 

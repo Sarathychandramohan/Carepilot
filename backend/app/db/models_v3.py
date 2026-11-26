@@ -617,4 +617,28 @@ class Appointment(Base):
                                   onupdate=datetime.datetime.utcnow,
                                   server_default=text("(now() AT TIME ZONE 'UTC')"))
 
+class ConsultationReply(Base):
+    """Persistent follow-up message in a consultation conversation thread."""
+
+    __tablename__ = "consultation_replies"
+    __table_args__ = (
+        CheckConstraint(
+            "sender_role IN ('patient', 'doctor')",
+            name="ck_consultation_replies_role",
+        ),
+        Index(
+            "idx_consultation_replies_consult_created",
+            "consultation_id",
+            "created_at",
+        ),
+    )
+
+    id              = Column(String(36), primary_key=True)
+    consultation_id = Column(String(36), ForeignKey("consultations.id", ondelete="CASCADE"), nullable=False, index=True)
+    patient_id      = Column(String(36), ForeignKey("patients.id"), nullable=False, index=True)
+    sender_user_id  = Column(Integer, ForeignKey("users.id"), nullable=False)
+    sender_role     = Column(String(20), nullable=False)
+    content         = Column(Text, nullable=False)
+    created_at      = Column(DateTime, nullable=False, default=datetime.datetime.utcnow,
+                             server_default=text("(now() AT TIME ZONE 'UTC')"))
 

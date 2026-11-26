@@ -9,9 +9,14 @@ export function DashboardPage() {
   const [queue, setQueue] = useState<QueueItemResponse[]>([]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    Promise.all([consultationApi.getQueueStats(), consultationApi.getQueue(undefined, 5)])
-      .then(([nextStats, nextQueue]) => { setStats(nextStats); setQueue(nextQueue); setError(null); })
-      .catch(err => setError(err instanceof Error ? err.message : 'Dashboard unavailable'));
+    const load = () => {
+      Promise.all([consultationApi.getQueueStats(), consultationApi.getQueue(undefined, 5)])
+        .then(([nextStats, nextQueue]) => { setStats(nextStats); setQueue(nextQueue); setError(null); })
+        .catch(err => setError(err instanceof Error ? err.message : 'Dashboard unavailable'));
+    };
+    load();
+    const interval = setInterval(load, 30_000);
+    return () => clearInterval(interval);
   }, []);
 
   const cards = [

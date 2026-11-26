@@ -1,11 +1,17 @@
+import datetime
+import urllib.request
+import uuid
 from fastapi import FastAPI, HTTPException, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
 from typing import Optional
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
-from backend.app.db.session import SessionLocal
-from backend.app.db.models_v3 import LabResult, Consultation, Patient
+from backend.app.db.session import get_db
+from backend.app.db.models_v3 import LabResult, Consultation, ConsultationReply, Patient
 from backend.app.core.settings import settings
+from backend.app.core.llm import DEFAULT_OLLAMA_URL
+from backend.app.pipeline.redflag import evaluate_red_flags
 from backend.app.core.auth import (
     Principal,
     authorize_patient,
@@ -20,6 +26,8 @@ from backend.app.api.queue import router as queue_router
 from backend.app.api.patient import router as patient_router, patients_router
 from backend.app.api.auth import router as auth_router
 from backend.app.api.appointments import router as appointments_router
+from backend.app.api.analytics import router as analytics_router
+from backend.app.api.realtime import router as realtime_router
 
 # FastAPI application for CarePilot AI Pipeline and Clinical Services
 app = FastAPI(
@@ -36,14 +44,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-def get_db():
-    """Dependency that yields a database session."""
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
 # Pillar B Routers
 app.include_router(consult_router)
 app.include_router(queue_router)
@@ -51,6 +51,34 @@ app.include_router(patient_router)
 app.include_router(patients_router)
 app.include_router(auth_router)
 app.include_router(appointments_router)
+app.include_router(analytics_router)
+app.include_router(realtime_router)
+
+
+@app.get("/health")
+def health_check(db: Session = Depends(get_db)) -> dict:
+    """Service health check verifying DB connectivity and runtime subsystem flags."""
+    db_ok = False
+    try:
+        db.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception:
+        db_ok = False
+
+    llm_reachable = False
+    try:
+        with urllib.request.urlopen(f"{DEFAULT_OLLAMA_URL}/api/tags", timeout=1):
+            llm_reachable = True
+    except Exception:
+        llm_reachable = False
+
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "database_connected": db_ok,
+        "kb_retrieval_enabled": settings.kb_retrieval_enabled,
+        "llm_reachable": llm_reachable,
+        "version": "2.0.0",
+    }
 
 # -----------------------------------------------------------------------------
 # MODULE 1 — CONVERSATION & MULTI-TURN THREADING ENDPOINTS
@@ -87,6 +115,19 @@ def get_conversation_thread(
                 "content": consultation.final_response,
                 "timestamp": str(consultation.doctor_reviewed_at or consultation.updated_at),
             })
+        replies = (
+            db.query(ConsultationReply)
+            .filter(ConsultationReply.consultation_id == consultation.id)
+            .order_by(ConsultationReply.created_at.asc())
+            .all()
+        )
+        for rep in replies:
+            messages.append({
+                "id": rep.id,
+                "role": rep.sender_role,
+                "content": rep.content,
+                "timestamp": str(rep.created_at),
+            })
         # Red-flag threads must always surface emergency guidance, including in
         # the chat thread view, regardless of any downstream response state.
         emergency_guidance = (
@@ -96,6 +137,7 @@ def get_conversation_thread(
             "id": consultation.id,
             "patientId": consultation.patient_id,
             "threadStatus": consultation.thread_status,
+            "turnCount": len(messages),
             "messages": messages,
             "emergencyGuidance": emergency_guidance,
         }
@@ -106,16 +148,70 @@ def get_conversation_thread(
 def post_thread_reply(
     conversation_id: str = Query(...),
     query_text: str = Query(...),
-    _principal: Principal = Depends(require_patient),
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(require_patient),
 ):
     """
     Module 1: Append patient follow-up reply to an existing conversation thread.
-    Updates thread_status = 'patient_replied' / 'awaiting_doctor' and re-routes to doctor queue.
+    Persists to consultation_replies, upgrades urgency if a red flag is detected,
+    and re-routes the consultation to the doctor queue.
     """
-    raise HTTPException(
-        status_code=501,
-        detail="Persistent follow-up replies are not yet available; no reply was saved",
+    cleaned = query_text.strip()
+    if len(cleaned) < 2:
+        raise HTTPException(status_code=422, detail="Reply text must be at least 2 characters")
+
+    consultation = (
+        db.query(Consultation)
+        .filter(Consultation.id == conversation_id)
+        .with_for_update()
+        .first()
     )
+    if not consultation:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    authorize_patient(principal, consultation.patient_id)
+
+    redflag = evaluate_red_flags(cleaned)
+    now = datetime.datetime.utcnow()
+
+    reply = ConsultationReply(
+        id=str(uuid.uuid4()),
+        consultation_id=consultation.id,
+        patient_id=consultation.patient_id,
+        sender_user_id=principal.user_id,
+        sender_role="patient",
+        content=cleaned,
+        created_at=now,
+    )
+    db.add(reply)
+
+    if redflag.get("has_firm_hit"):
+        consultation.is_red_flag_override = True
+        consultation.is_high_priority = True
+        consultation.urgency_final = "urgent"
+        consultation.redflag_hit_type = redflag.get("hit_type", "firm")
+        consultation.redflag_category = redflag.get("primary_category")
+
+    consultation.thread_status = "awaiting_doctor"
+    consultation.doctor_action = None
+    consultation.updated_at = now
+
+    db.commit()
+    db.refresh(consultation)
+
+    reply_count = (
+        db.query(ConsultationReply)
+        .filter(ConsultationReply.consultation_id == consultation.id)
+        .count()
+    )
+    base_turns = 1 + (1 if consultation.final_response else 0)
+    return {
+        "id": consultation.id,
+        "threadStatus": consultation.thread_status,
+        "turnCount": base_turns + reply_count,
+        "status": "reply_saved",
+        "message": "Follow-up reply submitted for clinician review.",
+    }
 
 
 # -----------------------------------------------------------------------------

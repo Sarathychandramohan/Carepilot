@@ -16,18 +16,10 @@ from sqlalchemy import case, desc, text
 from sqlalchemy.orm import Session
 
 from backend.app.db.models_v3 import Consultation, Patient
+from backend.app.db.session import get_db
 from backend.app.core.auth import Principal, require_clinician
 
 router = APIRouter(prefix="/api/queue", tags=["Pillar B — Doctor Queue"])
-
-
-def get_db():
-    from backend.app.db.session import SessionLocal  # type: ignore
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 @router.get("", response_model=list[dict])

@@ -1,0 +1,439 @@
+diff --git a/backend/eval/tools/make_manifest.py b/backend/eval/tools/make_manifest.py
+index 50b1177..fb9cd0e 100644
+--- a/backend/eval/tools/make_manifest.py
++++ b/backend/eval/tools/make_manifest.py
+@@ -149,6 +149,9 @@ def make_manifest() -> dict[str, Any]:
+         },
+         "thresholds": THRESHOLDS,
+         "files_sha256": {
++            "data/queries/gold_scripted_candidate.jsonl": sha256_file(
++                PROJECT_ROOT / "data" / "queries" / "gold_scripted_candidate.jsonl"
++            ),
+             "data/queries/gold_synthetic_pilot_labels_sealed.csv": sha256_file(
+                 PROJECT_ROOT / "data" / "queries" / "gold_synthetic_pilot_labels_sealed.csv"
+             ),
+diff --git a/backend/scripts/build_pooled_relevance.py b/backend/scripts/build_pooled_relevance.py
+index 10e7876..946c47d 100644
+--- a/backend/scripts/build_pooled_relevance.py
++++ b/backend/scripts/build_pooled_relevance.py
+@@ -12,6 +12,7 @@ Pools the unique union and exports a clean template for human relevance judgment
+ from __future__ import annotations
+ 
+ import csv
++import hashlib
+ import json
+ import pickle
+ import random
+@@ -29,7 +30,24 @@ BM25_PATH = PROJECT_ROOT / "rag_knowledge" / "bm25_index_v5.pkl"
+ COLLECTION_NAME = "carepilot_kb_v5"
+ EMBEDDING_MODEL_NAME = "BAAI/bge-small-en-v1.5"
+ 
+-CANDIDATES_QUERY_PATH = PROJECT_ROOT / "data" / "queries" / "gold_scripted_candidate.jsonl"
++HISTORICAL_ARCHIVE_PATH = (
++    PROJECT_ROOT / "data" / "queries" / "archive" / "gold_scripted_candidate_legacy_leaked_8dc38285.jsonl"
++)
++EXPECTED_HISTORICAL_SHA256 = "8dc3828539bb552795e76b5f8afb3a8141d782d11ccd13f6d870a1f3c09d3fa1"
++
++
++def get_verified_historical_dataset_path(archive_path: Path = HISTORICAL_ARCHIVE_PATH) -> Path:
++    """Fail-closed loader verifying the historical unadjudicated candidate archive exists and matches its expected SHA-256."""
++    if not archive_path.exists():
++        raise FileNotFoundError(f"Required historical candidate archive not found: {archive_path}")
++    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
++    if digest != EXPECTED_HISTORICAL_SHA256:
++        raise ValueError(
++            f"Historical archive digest mismatch: expected {EXPECTED_HISTORICAL_SHA256}, got {digest}"
++        )
++    return archive_path
++
++
+ OUTPUT_JSONL = PROJECT_ROOT / "data" / "queries" / "pooled_relevance_template.jsonl"
+ OUTPUT_CSV = PROJECT_ROOT / "data" / "queries" / "pooled_relevance_template.csv"
+ 
+@@ -68,9 +86,10 @@ def build_pooled_relevance(query_limit: int = 150, alpha: float = 0.5):
+     # All chunk IDs for random control sampling
+     all_chunk_ids = list(chunk_ids)
+ 
+-    # 4. Load queries
++    # 4. Load queries from verified historical archive
++    archive_file = get_verified_historical_dataset_path()
+     queries = []
+-    with open(CANDIDATES_QUERY_PATH, "r", encoding="utf-8") as f:
++    with open(archive_file, "r", encoding="utf-8") as f:
+         for line in f:
+             if line.strip():
+                 queries.append(json.loads(line))
+diff --git a/backend/scripts/export_annotation_template.py b/backend/scripts/export_annotation_template.py
+index c9c337e..8ffa1cf 100644
+--- a/backend/scripts/export_annotation_template.py
++++ b/backend/scripts/export_annotation_template.py
+@@ -7,23 +7,41 @@ Two independent human annotators will each fill out a separate copy of this temp
+ from __future__ import annotations
+ 
+ import csv
++import hashlib
+ import json
+ from pathlib import Path
+ 
+ PROJECT_ROOT = Path(__file__).resolve().parents[2]
+-CANDIDATE_PATH = PROJECT_ROOT / "data" / "queries" / "gold_scripted_candidate.jsonl"
++HISTORICAL_ARCHIVE_PATH = (
++    PROJECT_ROOT / "data" / "queries" / "archive" / "gold_scripted_candidate_legacy_leaked_8dc38285.jsonl"
++)
++EXPECTED_HISTORICAL_SHA256 = "8dc3828539bb552795e76b5f8afb3a8141d782d11ccd13f6d870a1f3c09d3fa1"
++
++
++def get_verified_historical_candidate_path(archive_path: Path = HISTORICAL_ARCHIVE_PATH) -> Path:
++    """Fail-closed loader verifying the historical unadjudicated candidate archive exists and matches its expected SHA-256."""
++    if not archive_path.exists():
++        raise FileNotFoundError(f"Required historical candidate archive not found: {archive_path}")
++    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
++    if digest != EXPECTED_HISTORICAL_SHA256:
++        raise ValueError(
++            f"Historical archive digest mismatch: expected {EXPECTED_HISTORICAL_SHA256}, got {digest}"
++        )
++    return archive_path
++
++
+ OUTPUT_CSV_PATH = PROJECT_ROOT / "data" / "queries" / "annotation_template_150.csv"
+ 
+ 
+ def export_template(count: int = 150):
+     OUTPUT_CSV_PATH.parent.mkdir(parents=True, exist_ok=True)
+ 
++    archive_file = get_verified_historical_candidate_path()
+     queries = []
+-    if CANDIDATE_PATH.exists():
+-        with open(CANDIDATE_PATH, "r", encoding="utf-8") as f:
+-            for line in f:
+-                if line.strip():
+-                    queries.append(json.loads(line))
++    with open(archive_file, "r", encoding="utf-8") as f:
++        for line in f:
++            if line.strip():
++                queries.append(json.loads(line))
+ 
+     # Take first `count` queries
+     selected = queries[:count] if len(queries) >= count else queries
+diff --git a/backend/scripts/train_classifiers.py b/backend/scripts/train_classifiers.py
+index 4045889..5ed9f81 100644
+--- a/backend/scripts/train_classifiers.py
++++ b/backend/scripts/train_classifiers.py
+@@ -141,11 +141,11 @@ def train_and_evaluate():
+     print(classification_report(test_urgencies, test_urgency_preds, digits=4))
+ 
+     # -----------------------------------------------------------------------
+-    # 4b. Benchmark on Real Gold Dataset (500 Queries)
++    # 4b. Benchmark on Candidate Gold Development Split (Dev Only: 149 Queries)
+     # -----------------------------------------------------------------------
+-    gold_texts, gold_intents, gold_urgencies = load_dataset_split(GOLD_PATH)
++    gold_texts, gold_intents, gold_urgencies = load_dataset_split(GOLD_PATH, split_filter="dev")
+     if gold_texts:
+-        print(f"\n[4b] Evaluating on Human-Annotated Gold Dataset ({len(gold_texts)} queries)...")
++        print(f"\n[4b] Evaluating on Candidate Gold Development Split ({len(gold_texts)} queries)...")
+         X_gold = embedder.encode(gold_texts, normalize_embeddings=True, show_progress_bar=False)
+ 
+         # Apply tau_intent confidence threshold for unsupported route
+diff --git a/backend/scripts/evaluate_classifiers_rq2.py b/backend/scripts/evaluate_classifiers_rq2.py
+index 014400e..abed751 100644
+--- a/backend/scripts/evaluate_classifiers_rq2.py
++++ b/backend/scripts/evaluate_classifiers_rq2.py
+@@ -65,9 +65,21 @@ def load_split(file_path: Path, split: str | None = None) -> tuple[list[str], li
+     return texts, intents, urgencies
+ 
+ 
++def _fmt_fnr(val: float | None) -> str:
++    """Safely format False-Negative Rate, displaying N/A when total urgent cases is zero."""
++    return f"{val:.2%}" if val is not None else "N/A"
++
++
++def _validate_urgency_classes(classes: Any, num_probs: int | None = None) -> dict[str, int]:
++    """Validate that urgency model classes contain exactly routine, soon, urgent without duplicates."""
++    from backend.app.pipeline.classify import validate_urgency_classes
++    return validate_urgency_classes(classes, num_probs=num_probs)
++
++
+ def compute_safety_metrics(y_true: list[str], y_pred: list[str]) -> dict[str, Any]:
+     """
+     Computes High False-Negative Rate, High-to-Low Under-triage, and FP escalation.
++    When urgent_total == 0, returns None / N/A for FNR to avoid division-by-zero or false 0.0% claims.
+     """
+     urgent_total = sum(1 for y in y_true if y == "urgent")
+     urgent_fn = sum(1 for yt, yp in zip(y_true, y_pred) if yt == "urgent" and yp != "urgent")
+@@ -75,15 +87,20 @@ def compute_safety_metrics(y_true: list[str], y_pred: list[str]) -> dict[str, An
+     routine_to_urgent = sum(1 for yt, yp in zip(y_true, y_pred) if yt == "routine" and yp == "urgent")
+     routine_total = sum(1 for y in y_true if y == "routine")
+ 
+-    fnr = (urgent_fn / urgent_total) if urgent_total > 0 else 0.0
+-    fnr_ci = wilson_score_interval(urgent_fn, urgent_total)
++    if urgent_total > 0:
++        fnr: float | None = round(float(urgent_fn / urgent_total), 4)
++        fnr_ci: tuple[float, float] | str = wilson_score_interval(urgent_fn, urgent_total)
++    else:
++        fnr = None
++        fnr_ci = "N/A"
++
+     fp_escalation_rate = (routine_to_urgent / routine_total) if routine_total > 0 else 0.0
+     fp_ci = wilson_score_interval(routine_to_urgent, routine_total)
+ 
+     return {
+         "urgent_total": urgent_total,
+         "urgent_false_negatives": urgent_fn,
+-        "urgent_fnr": round(float(fnr), 4),
++        "urgent_fnr": fnr,
+         "urgent_fnr_wilson_95ci": fnr_ci,
+         "high_to_low_under_triage_count": urgent_to_routine,
+         "false_positive_escalation_count": routine_to_urgent,
+@@ -92,6 +109,57 @@ def compute_safety_metrics(y_true: list[str], y_pred: list[str]) -> dict[str, An
+     }
+ 
+ 
++def evaluate_candidate_gold(
++    bge_intent: Any,
++    bge_urgency: Any,
++    embedder: SentenceTransformer,
++    candidate_path: Path = CANDIDATE_PATH,
++    split_filter: str = "test",
++) -> dict[str, Any]:
++    """
++    Evaluates candidate gold dataset with explicit split filtering (defaults to held-out test split).
++    """
++    texts, intents, urgencies = load_split(candidate_path, split=split_filter)
++    if not texts:
++        return {
++            "split": split_filter,
++            "sample_size": 0,
++            "intent_macro_f1": 0.0,
++            "urgency_macro_f1": 0.0,
++            "safety": compute_safety_metrics([], []),
++        }
++
++    X_cand = embedder.encode(texts, normalize_embeddings=True, show_progress_bar=False)
++    cand_intent_preds = bge_intent.predict(X_cand)
++
++    urg_class_map = _validate_urgency_classes(bge_urgency.classes_)
++    u_idx = urg_class_map["urgent"]
++    s_idx = urg_class_map["soon"]
++    tau_high, tau_soon = 0.25, 0.30
++
++    probs = bge_urgency.predict_proba(X_cand)
++    cand_urgency_preds = []
++    for p in probs:
++        if p[u_idx] >= tau_high:
++            cand_urgency_preds.append("urgent")
++        elif p[s_idx] >= tau_soon:
++            cand_urgency_preds.append("soon")
++        else:
++            cand_urgency_preds.append("routine")
++
++    cand_intent_f1 = f1_score(intents, cand_intent_preds, average="macro", zero_division=0)
++    cand_urgency_f1 = f1_score(urgencies, cand_urgency_preds, average="macro", zero_division=0)
++    cand_safety = compute_safety_metrics(urgencies, cand_urgency_preds)
++
++    return {
++        "split": split_filter,
++        "sample_size": len(texts),
++        "intent_macro_f1": round(float(cand_intent_f1), 4),
++        "urgency_macro_f1": round(float(cand_urgency_f1), 4),
++        "safety": cand_safety,
++    }
++
++
+ def run_rq2_benchmark():
+     print("\n" + "=" * 60)
+     print("CarePilot AI — RQ2 Comprehensive Classifier Benchmarking")
+@@ -101,9 +169,13 @@ def run_rq2_benchmark():
+     train_texts, train_intents, train_urgencies = load_split(SILVER_PATH, "train")
+     dev_texts, dev_intents, dev_urgencies = load_split(SILVER_PATH, "dev")
+     test_texts, test_intents, test_urgencies = load_split(SILVER_PATH, "test")
+-    cand_texts, cand_intents, cand_urgencies = load_split(CANDIDATE_PATH)
++    cand_test_texts, cand_test_intents, cand_test_urgencies = load_split(CANDIDATE_PATH, "test")
++    cand_dev_texts, cand_dev_intents, cand_dev_urgencies = load_split(CANDIDATE_PATH, "dev")
+ 
+-    print(f"Data Splits: Train={len(train_texts)}, Dev={len(dev_texts)}, Test={len(test_texts)}, CandidateGold={len(cand_texts)}")
++    print(
++        f"Data Splits: Train={len(train_texts)}, Dev={len(dev_texts)}, Test={len(test_texts)}, "
++        f"CandidateGoldTest={len(cand_test_texts)}, CandidateGoldDev={len(cand_dev_texts)}"
++    )
+ 
+     # -----------------------------------------------------------------------
+     # Baseline Model: TF-IDF + Logistic Regression
+@@ -128,7 +200,7 @@ def run_rq2_benchmark():
+ 
+     print(f"  TF-IDF Intent Macro-F1 (Test):  {tfidf_intent_f1:.4f}")
+     print(f"  TF-IDF Urgency Macro-F1 (Test): {tfidf_urgency_f1:.4f}")
+-    print(f"  TF-IDF High FNR:                {tfidf_safety['urgent_fnr']:.2%} (Wilson 95% CI: {tfidf_safety['urgent_fnr_wilson_95ci']})")
++    print(f"  TF-IDF High FNR:                {_fmt_fnr(tfidf_safety['urgent_fnr'])} (Wilson 95% CI: {tfidf_safety['urgent_fnr_wilson_95ci']})")
+     print(f"  TF-IDF High-to-Low Under-triage: {tfidf_safety['high_to_low_under_triage_count']}")
+ 
+     # -----------------------------------------------------------------------
+@@ -140,7 +212,6 @@ def run_rq2_benchmark():
+     X_train = embedder.encode(train_texts, normalize_embeddings=True, show_progress_bar=False)
+     X_dev = embedder.encode(dev_texts, normalize_embeddings=True, show_progress_bar=False)
+     X_test = embedder.encode(test_texts, normalize_embeddings=True, show_progress_bar=False)
+-    X_cand = embedder.encode(cand_texts, normalize_embeddings=True, show_progress_bar=False)
+ 
+     # Intent
+     bge_intent = CalibratedClassifierCV(
+@@ -155,9 +226,9 @@ def run_rq2_benchmark():
+         estimator=LogisticRegression(class_weight="balanced", max_iter=1000, random_state=42), cv=3
+     )
+     bge_urgency.fit(X_train, train_urgencies)
+-    urg_classes = list(bge_urgency.classes_)
+-    u_idx = urg_classes.index("urgent") if "urgent" in urg_classes else 0
+-    s_idx = urg_classes.index("soon") if "soon" in urg_classes else 1
++    urg_class_map = _validate_urgency_classes(bge_urgency.classes_)
++    u_idx = urg_class_map["urgent"]
++    s_idx = urg_class_map["soon"]
+ 
+     tau_high, tau_soon = 0.25, 0.30
+ 
+@@ -179,7 +250,7 @@ def run_rq2_benchmark():
+ 
+     print(f"  BGE Intent Macro-F1 (Test):  {bge_intent_test_f1:.4f}")
+     print(f"  BGE Urgency Macro-F1 (Test): {bge_urgency_test_f1:.4f}")
+-    print(f"  BGE High FNR:                {bge_safety['urgent_fnr']:.2%} (Wilson 95% CI: {bge_safety['urgent_fnr_wilson_95ci']})")
++    print(f"  BGE High FNR:                {_fmt_fnr(bge_safety['urgent_fnr'])} (Wilson 95% CI: {bge_safety['urgent_fnr_wilson_95ci']})")
+     print(f"  BGE High-to-Low Under-triage: {bge_safety['high_to_low_under_triage_count']}")
+ 
+     # -----------------------------------------------------------------------
+@@ -198,21 +269,26 @@ def run_rq2_benchmark():
+     print(np.array(cm_urgency))
+ 
+     # -----------------------------------------------------------------------
+-    # Candidate Gold Evaluation
++    # Candidate Gold Evaluation (Strictly Isolated Splits)
+     # -----------------------------------------------------------------------
+-    cand_intent_preds = bge_intent.predict(X_cand)
+-    cand_urgency_preds = predict_bge_urgency(X_cand)
+-    cand_intent_f1 = f1_score(cand_intents, cand_intent_preds, average="macro", zero_division=0)
+-    cand_urgency_f1 = f1_score(cand_urgencies, cand_urgency_preds, average="macro", zero_division=0)
+-    cand_safety = compute_safety_metrics(cand_urgencies, cand_urgency_preds)
+-
+-    print("\n--- Evaluation on Candidate Gold Set (500 queries) ---")
+-    print(f"  Candidate Gold Intent Macro-F1:  {cand_intent_f1:.4f}")
+-    print(f"  Candidate Gold Urgency Macro-F1: {cand_urgency_f1:.4f}")
+-    print(f"  Candidate High FNR:              {cand_safety['urgent_fnr']:.2%} (Wilson 95% CI: {cand_safety['urgent_fnr_wilson_95ci']})")
+-    print(f"  Candidate High-to-Low Under-triage: {cand_safety['high_to_low_under_triage_count']}")
+-    print(f"  Silver-vs-Candidate Gap (Intent):  {bge_intent_test_f1 - cand_intent_f1:+.4f}")
+-    print(f"  Silver-vs-Candidate Gap (Urgency): {bge_urgency_test_f1 - cand_urgency_f1:+.4f}")
++    cand_test_eval = evaluate_candidate_gold(bge_intent, bge_urgency, embedder, CANDIDATE_PATH, split_filter="test")
++    cand_dev_eval = evaluate_candidate_gold(bge_intent, bge_urgency, embedder, CANDIDATE_PATH, split_filter="dev")
++
++    test_safety = cand_test_eval["safety"]
++    dev_safety = cand_dev_eval["safety"]
++
++    print("\n--- Evaluation on Held-Out Candidate Gold Test Set (351 queries, 23 clusters) ---")
++    print(f"  Candidate Test Intent Macro-F1:  {cand_test_eval['intent_macro_f1']:.4f}")
++    print(f"  Candidate Test Urgency Macro-F1: {cand_test_eval['urgency_macro_f1']:.4f}")
++    print(f"  Candidate Test High FNR:         {_fmt_fnr(test_safety['urgent_fnr'])} (Wilson 95% CI: {test_safety['urgent_fnr_wilson_95ci']}, N={test_safety['urgent_total']})")
++    print(f"  Candidate Test Under-triage:     {test_safety['high_to_low_under_triage_count']}")
++    print(f"  Silver-vs-Candidate Gap (Intent):  {bge_intent_test_f1 - cand_test_eval['intent_macro_f1']:+.4f}")
++    print(f"  Silver-vs-Candidate Gap (Urgency): {bge_urgency_test_f1 - cand_test_eval['urgency_macro_f1']:+.4f}")
++
++    print("\n--- Diagnostic Evaluation on Candidate Gold Dev Set (149 queries, 11 clusters) ---")
++    print(f"  Candidate Dev Intent Macro-F1:   {cand_dev_eval['intent_macro_f1']:.4f}")
++    print(f"  Candidate Dev Urgency Macro-F1:  {cand_dev_eval['urgency_macro_f1']:.4f}")
++    print(f"  Candidate Dev High FNR:          {_fmt_fnr(dev_safety['urgent_fnr'])} (urgent_total=0 in Dev split)")
+ 
+     report = {
+         "models": {
+@@ -229,14 +305,22 @@ def run_rq2_benchmark():
+                 "confusion_matrix_urgency": {"labels": urgency_labels_order, "matrix": cm_urgency},
+             }
+         },
+-        "candidate_gold_evaluation": {
+-            "sample_size": len(cand_texts),
+-            "intent_macro_f1": round(float(cand_intent_f1), 4),
+-            "urgency_macro_f1": round(float(cand_urgency_f1), 4),
+-            "safety": cand_safety,
+-            "silver_vs_candidate_intent_gap": round(float(bge_intent_test_f1 - cand_intent_f1), 4),
+-            "silver_vs_candidate_urgency_gap": round(float(bge_urgency_test_f1 - cand_urgency_f1), 4),
+-        }
++        "candidate_gold_held_out_test": {
++            "sample_size": cand_test_eval["sample_size"],
++            "cluster_count": 23,
++            "intent_macro_f1": cand_test_eval["intent_macro_f1"],
++            "urgency_macro_f1": cand_test_eval["urgency_macro_f1"],
++            "safety": test_safety,
++            "silver_vs_candidate_intent_gap": round(float(bge_intent_test_f1 - cand_test_eval["intent_macro_f1"]), 4),
++            "silver_vs_candidate_urgency_gap": round(float(bge_urgency_test_f1 - cand_test_eval["urgency_macro_f1"]), 4),
++        },
++        "candidate_gold_dev_diagnostic": {
++            "sample_size": cand_dev_eval["sample_size"],
++            "cluster_count": 11,
++            "intent_macro_f1": cand_dev_eval["intent_macro_f1"],
++            "urgency_macro_f1": cand_dev_eval["urgency_macro_f1"],
++            "safety": dev_safety,
++        },
+     }
+ 
+     OUTPUT_REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+diff --git a/backend/app/pipeline/classify.py b/backend/app/pipeline/classify.py
+index 18b744d..736b9b9 100644
+--- a/backend/app/pipeline/classify.py
++++ b/backend/app/pipeline/classify.py
+@@ -175,6 +175,48 @@ def classify_intent(query_text: str) -> dict[str, Any]:
+     }
+ 
+ 
++REQUIRED_URGENCY_CLASSES = {"routine", "soon", "urgent"}
++
++
++def validate_urgency_classes(classes: Any, num_probs: int | None = None) -> dict[str, int]:
++    """
++    Validates that model class metadata contains exactly {'routine', 'soon', 'urgent'}
++    without duplicates, and that probability vector dimensions match class count.
++
++    Returns a mapping {class_name: index_in_classes}.
++    Raises ValueError on any metadata or dimension anomaly.
++    """
++    if not isinstance(classes, (list, tuple, np.ndarray)):
++        raise ValueError(
++            f"Urgency classes metadata must be a list, tuple, or ndarray, got {type(classes).__name__}"
++        )
++
++    class_list = [str(c) for c in classes]
++    if len(class_list) != len(set(class_list)):
++        raise ValueError(f"Urgency classes metadata contains duplicate classes: {class_list}")
++
++    class_set = set(class_list)
++    if class_set != REQUIRED_URGENCY_CLASSES:
++        missing = REQUIRED_URGENCY_CLASSES - class_set
++        unexpected = class_set - REQUIRED_URGENCY_CLASSES
++        err_parts = []
++        if missing:
++            err_parts.append(f"missing {sorted(list(missing))}")
++        if unexpected:
++            err_parts.append(f"unexpected {sorted(list(unexpected))}")
++        raise ValueError(
++            f"Invalid urgency model classes ({', '.join(err_parts)}): "
++            f"expected {sorted(list(REQUIRED_URGENCY_CLASSES))}, got {class_list}"
++        )
++
++    if num_probs is not None and len(class_list) != num_probs:
++        raise ValueError(
++            f"Urgency probability vector length ({num_probs}) does not match class count ({len(class_list)})"
++        )
++
++    return {c: class_list.index(c) for c in REQUIRED_URGENCY_CLASSES}
++
++
+ def classify_urgency(
+     query_text: str,
+     embedding: ndarray | None = None,
+@@ -198,9 +240,11 @@ def classify_urgency(
+ 
+     urgency_probs_arr = urgency_clf.predict_proba(embedding)[0]
+ 
+-    urgent_idx = urgency_classes.index("urgent") if "urgent" in urgency_classes else 0
+-    soon_idx = urgency_classes.index("soon") if "soon" in urgency_classes else 1
+-    routine_idx = urgency_classes.index("routine") if "routine" in urgency_classes else 2
++    class_indices = validate_urgency_classes(urgency_classes, len(urgency_probs_arr))
++
++    urgent_idx = class_indices["urgent"]
++    soon_idx = class_indices["soon"]
++    routine_idx = class_indices["routine"]
+ 
+     urgent_prob = float(urgency_probs_arr[urgent_idx])
+     soon_prob = float(urgency_probs_arr[soon_idx])

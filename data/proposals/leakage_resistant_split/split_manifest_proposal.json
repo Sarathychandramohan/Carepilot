@@ -1,0 +1,32 @@
+{
+  "proposal_name": "CarePilot AI Leakage-Resistant Gold Split v1",
+  "clustering_threshold_cosine": 0.5,
+  "embedding_model": "BAAI/bge-small-en-v1.5",
+  "mean_centered": true,
+  "corpus_mean_file": "backend/models/corpus_mean_bge_small.npy",
+  "deterministic_seed": 3,
+  "total_queries": 500,
+  "dev_count": 149,
+  "test_count": 351,
+  "dev_ratio": 0.298,
+  "test_ratio": 0.702,
+  "total_clusters": 34,
+  "dev_clusters": 11,
+  "test_clusters": 23,
+  "max_cross_split_centered_similarity": 0.4827,
+  "max_cross_split_raw_similarity": 0.7888,
+  "cross_split_leakage_status": "LEAKAGE_FREE",
+  "leakage_verification": {
+    "cluster_overlap_count": 0,
+    "max_similarity_strictly_below_0_50": true,
+    "preserved_annotator_disagreements_count": 22,
+    "missing_or_duplicate_query_ids": false
+  },
+  "file_hashes": {
+    "gold_dev_proposal.jsonl": "184f87b74700981a34dc29992c678fef0aca3585e5efe6f8ffdb358186305b2b",
+    "gold_test_proposal.jsonl": "32998f6fdaa83ee0d6de872b522f712f010be8ed4ae82f322599b4fc8870ddc0",
+    "cluster_diagnostic_report.json": "f92d9d2ea1b61a85ed74144a4f7e71c99253ba22079a55a49618c8ddead7d905",
+    "gold_scripted_candidate_proposal.jsonl": "60a9a6ee9a847d451e27d2daeb44fc9121c06da1f14748018fbcfd0cdaec988e"
+  },
+  "unified_proposal_file": "data/proposals/leakage_resistant_split/gold_scripted_candidate_proposal.jsonl"
+}

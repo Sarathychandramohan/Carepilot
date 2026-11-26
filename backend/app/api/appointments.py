@@ -37,6 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.app.db.session import get_db
 from backend.app.core.auth import (
     Principal,
     get_current_principal,
@@ -64,16 +65,6 @@ _TERMINAL_BY_RESPONSE = {
     "decline": "patient_declined",
     "declined": "patient_declined",
 }
-
-
-def get_db():
-    """Dependency that yields a SQLAlchemy session."""
-    from backend.app.db.session import SessionLocal  # type: ignore
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 # ---------------------------------------------------------------------------

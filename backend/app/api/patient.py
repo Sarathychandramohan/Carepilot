@@ -23,6 +23,7 @@ from backend.app.db.models_v3 import (
     Consultation, Patient, Condition, LabResult, Prescription, Encounter,
     Allergy, Procedure, CarePlan, Immunization,
 )
+from backend.app.db.session import get_db
 from backend.app.core.auth import Principal, authorize_patient, get_current_principal, require_clinician
 from datetime import date
 
@@ -37,14 +38,6 @@ EMERGENCY_PORTAL_GUIDANCE = (
 def resolve_patient_id(patient_id: str) -> str:
     """Retained compatibility helper; patient identifiers are no longer aliased."""
     return patient_id
-
-def get_db():
-    from backend.app.db.session import SessionLocal  # type: ignore
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 class PatientConsultationView(BaseModel):

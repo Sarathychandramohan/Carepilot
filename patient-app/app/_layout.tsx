@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold } from '@expo-google-fonts/inter';
 import { useAuthStore } from '../store/authStore';
 import { useRouter, useSegments } from 'expo-router';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import '../global.css';
 
 export default function RootLayout() {
@@ -32,10 +33,12 @@ export default function RootLayout() {
   if (!fontsLoaded) return null;
 
   return (
-    <Stack screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="(auth)" />
-      <Stack.Screen name="(tabs)" />
-      <Stack.Screen name="notifications" options={{ headerShown: false }} />
-    </Stack>
+    <ErrorBoundary>
+      <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="(auth)" />
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="notifications" options={{ headerShown: false }} />
+      </Stack>
+    </ErrorBoundary>
   );
 }

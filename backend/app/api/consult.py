@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 import datetime
 
 from backend.app.db.models_v3 import Consultation, Patient
+from backend.app.db.session import get_db
 from backend.app.core.auth import Principal, require_clinician, require_patient
 from backend.app.pipeline.orchestrator import run_pipeline
 from backend.app.pipeline.generate import (
@@ -31,20 +32,6 @@ from backend.app.pipeline.generate import (
 
 router = APIRouter(prefix="/api/consult", tags=["Pillar B — Consultation"])
 logger = logging.getLogger(__name__)
-
-
-# ---------------------------------------------------------------------------
-# Dependency: DB session
-# ---------------------------------------------------------------------------
-
-def get_db():
-    """Dependency that yields a SQLAlchemy session."""
-    from backend.app.db.session import SessionLocal  # type: ignore
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 # ---------------------------------------------------------------------------

@@ -27,6 +27,20 @@ export interface PatientConsultationView {
   created_at: string;
 }
 
+export interface ConversationThreadResponse {
+  id: string;
+  patientId: string;
+  threadStatus: string;
+  turnCount?: number;
+  messages: Array<{
+    id: string;
+    role: 'patient' | 'doctor';
+    content: string;
+    timestamp: string;
+  }>;
+  emergencyGuidance?: string | null;
+}
+
 export const consultationApi = {
   submitConsultation: (patientId: string, queryText: string) =>
     apiClient.post<SubmitConsultationResponse>('/api/consult', {
@@ -47,6 +61,9 @@ export const consultationApi = {
       `/api/patient/${patientId}/consultations`,
       { params: { limit, offset } }
     ),
+
+  getConversationThread: (conversationId: string) =>
+    apiClient.get<ConversationThreadResponse>(`/api/conversations/${conversationId}`),
 
   sendFollowUpReply: (conversationId: string, queryText: string) =>
     apiClient.post<{

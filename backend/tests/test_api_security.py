@@ -126,7 +126,7 @@ def test_patient_conversation_hides_approved_response_until_delivered(client):
         final_response="Approved but not released", doctor_reviewed_at=None,
         updated_at="2026-01-01T01:00:00", thread_status="approved",
     )
-    db.query.side_effect = [_query_returning(_user()), _query_returning(consultation)]
+    db.query.side_effect = [_query_returning(_user()), _query_returning(consultation), _query_returning(None)]
     response = http.get("/api/conversations/consultation-a", headers=_bearer())
     assert response.status_code == 200
     assert [message["role"] for message in response.json()["messages"]] == ["patient"]

@@ -1,0 +1,128 @@
+{
+  "report_name": "CarePilot AI Leakage-Resistant Split Independent Verification Report",
+  "verification_timestamp_utc": "2026-10-28T15:10:00Z",
+  "verification_mode": "Strict Read-Only Ground-Truth Inspection",
+  "summary": {
+    "check_1_id_integrity_and_disjointness": "PASS",
+    "check_2_partition_split_field_alignment": "PASS",
+    "check_3_source_field_and_annotation_preservation": "PASS",
+    "check_4_whole_cluster_non_spanning_assignment": "PASS",
+    "check_5_reproduction_max_cross_split_similarity": "PASS",
+    "check_6_class_distribution_and_cross_tabulation": "PASS",
+    "check_7_evaluation_harness_compatibility": "FAIL",
+    "check_8_cryptographic_hash_verification": "PASS"
+  },
+  "check_details": {
+    "check_1": {
+      "status": "PASS",
+      "gold_dev_proposal_rows": 149,
+      "gold_test_proposal_rows": 351,
+      "total_proposal_rows": 500,
+      "frozen_source_rows": 500,
+      "unique_dev_ids": 149,
+      "unique_test_ids": 351,
+      "disjoint_membership": true,
+      "union_matches_source_500_ids": true
+    },
+    "check_2": {
+      "status": "PASS",
+      "dev_file_split_mismatches": 0,
+      "test_file_split_mismatches": 0,
+      "all_records_split_field_aligned": true
+    },
+    "check_3": {
+      "status": "PASS",
+      "core_fields_verified": [
+        "query_text",
+        "intent_label",
+        "urgency_label",
+        "requires_patient_context",
+        "requires_rag",
+        "in_scope",
+        "adversarial_type",
+        "expected_kb_doc_ids",
+        "annotator_1_intent",
+        "annotator_1_urgency",
+        "annotator_2_intent",
+        "annotator_2_urgency",
+        "agreed",
+        "tier"
+      ],
+      "modified_source_fields_count": 0,
+      "dropped_source_fields_count": 0,
+      "added_fields": [
+        "cluster_id",
+        "cluster_size"
+      ],
+      "preserved_human_disagreements": 22
+    },
+    "check_4": {
+      "status": "PASS",
+      "total_clusters_evaluated": 34,
+      "dev_clusters_count": 11,
+      "test_clusters_count": 23,
+      "spanning_clusters_count": 0,
+      "all_clusters_wholly_assigned": true
+    },
+    "check_5": {
+      "status": "PASS",
+      "embedding_model": "BAAI/bge-small-en-v1.5",
+      "mean_centered": true,
+      "reproduced_max_cross_split_centered_similarity": 0.4827,
+      "reported_max_cross_split_centered_similarity": 0.4827,
+      "argmax_dev_query": {
+        "query_id": "G-0078",
+        "text": "I am feeling unusually fatigued and thirsty throughout the day."
+      },
+      "argmax_test_query": {
+        "query_id": "G-0163",
+        "text": "Please help me understand: I am feeling dizzy whenever I stand up quickly in the morning."
+      },
+      "strictly_below_0_50_margin": true
+    },
+    "check_6": {
+      "status": "PASS",
+      "dev_intent_counts": {
+        "followup_appointment": 14,
+        "general_health_info": 25,
+        "lab_result_query": 47,
+        "medication_query": 23,
+        "symptom_report": 24,
+        "unsupported": 16
+      },
+      "test_intent_counts": {
+        "followup_appointment": 53,
+        "general_health_info": 63,
+        "lab_result_query": 65,
+        "medication_query": 64,
+        "symptom_report": 72,
+        "unsupported": 34
+      },
+      "dev_urgency_counts": {
+        "routine": 119,
+        "soon": 30,
+        "urgent": 0
+      },
+      "test_urgency_counts": {
+        "routine": 281,
+        "soon": 61,
+        "urgent": 9
+      },
+      "unavoidable_imbalance_note": "All 9 urgent queries belong to 1 identical text cluster (CLUST-028) and reside wholly in TEST."
+    },
+    "check_7": {
+      "status": "FAIL",
+      "reason": "query_sets.py line 85 hardcodes path = DATASET_PATHS['gold_candidate'] which resolves to data/queries/gold_scripted_candidate.jsonl. The harness cannot load proposed splits without updating DATASET_PATHS or creating a combined proposal file.",
+      "remediation_required": "Create a unified 500-query proposal file or update DATASET_PATHS in backend/eval/config.py."
+    },
+    "check_8": {
+      "status": "PASS",
+      "proposal_manifest_hashes_verified": {
+        "gold_dev_proposal.jsonl": "184f87b74700981a34dc29992c678fef0aca3585e5efe6f8ffdb358186305b2b",
+        "gold_test_proposal.jsonl": "32998f6fdaa83ee0d6de872b522f712f010be8ed4ae82f322599b4fc8870ddc0",
+        "cluster_diagnostic_report.json": "f92d9d2ea1b61a85ed74144a4f7e71c99253ba22079a55a49618c8ddead7d905"
+      },
+      "source_baseline_hashes_verified": true
+    }
+  }
+}

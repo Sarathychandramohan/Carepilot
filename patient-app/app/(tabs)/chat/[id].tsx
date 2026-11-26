@@ -1,8 +1,12 @@
-import { View, Text, ScrollView, ActivityIndicator, TouchableOpacity } from 'react-native';
+import { View, Text, ScrollView, ActivityIndicator, TouchableOpacity, TextInput, Alert } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAuthStore } from '../../../store/authStore';
-import { consultationApi, PatientConsultationView } from '../../../services/api/consultationApi';
+import {
+  consultationApi,
+  ConversationThreadResponse,
+  PatientConsultationView,
+} from '../../../services/api/consultationApi';
 import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../../../constants/colors';
 
@@ -11,31 +15,51 @@ export default function ConsultationDetailScreen() {
   const user = useAuthStore(s => s.user);
   const router = useRouter();
   const [consultation, setConsultation] = useState<PatientConsultationView | null>(null);
+  const [thread, setThread] = useState<ConversationThreadResponse | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!id || !user) return;
-    let mounted = true;
-    const load = async () => {
-      try {
-        const value = await consultationApi.getPatientConsultation(user.id, id);
-        if (mounted) {
-          setConsultation(value);
-          setError(null);
-          setLoading(false);
-        }
-      } catch (err) {
-        if (mounted) {
-          setError(err instanceof Error ? err.message : 'Consultation unavailable');
-          setLoading(false);
-        }
-      }
-    };
-    load();
-    const interval = setInterval(load, 5000);
-    return () => { mounted = false; clearInterval(interval); };
+    try {
+      const [value, conv] = await Promise.all([
+        consultationApi.getPatientConsultation(user.id, id),
+        consultationApi.getConversationThread(id).catch(() => null),
+      ]);
+      setConsultation(value);
+      setThread(conv);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Consultation unavailable');
+    } finally {
+      setLoading(false);
+    }
   }, [id, user]);
+
+  useEffect(() => {
+    void load();
+    const interval = setInterval(() => {
+      void load();
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [load]);
+
+  const handleSendReply = async () => {
+    const trimmed = replyText.trim();
+    if (trimmed.length < 2 || !id || sendingReply) return;
+    setSendingReply(true);
+    try {
+      await consultationApi.sendFollowUpReply(id, trimmed);
+      setReplyText('');
+      await load();
+    } catch (err) {
+      Alert.alert('Reply not saved', err instanceof Error ? err.message : 'Could not send follow-up');
+    } finally {
+      setSendingReply(false);
+    }
+  };
 
   if (loading) return (
     <View className="flex-1 items-center justify-center bg-background">
@@ -56,6 +80,10 @@ export default function ConsultationDetailScreen() {
   );
 
   const delivered = consultation.thread_status === 'delivered';
+  const extraReplies = (thread?.messages || []).filter(
+    m => !m.id.startsWith('m-query-') && !m.id.startsWith('m-doc-')
+  );
+
   return (
     <ScrollView className="flex-1 bg-background p-4">
       <View className="bg-card p-4 rounded-2xl border border-border mb-4">
@@ -85,7 +113,42 @@ export default function ConsultationDetailScreen() {
         </View>
       )}
 
-      <View className="p-3 bg-card rounded-xl border border-border mt-5 flex-row items-start">
+      {extraReplies.length > 0 && (
+        <View className="mt-4 space-y-3">
+          {extraReplies.map(msg => (
+            <View
+              key={msg.id}
+              className={`p-4 rounded-2xl border ${msg.role === 'doctor' ? 'bg-success/10 border-success/30' : 'bg-card border-border'}`}
+            >
+              <Text className="text-xs font-bold text-textSecondary uppercase">{msg.role === 'doctor' ? 'Clinician' : 'Your Follow-up'}</Text>
+              <Text className="text-textPrimary mt-1 leading-6">{msg.content}</Text>
+              <Text className="text-textSecondary text-[10px] mt-2">{new Date(msg.timestamp).toLocaleString()}</Text>
+            </View>
+          ))}
+        </View>
+      )}
+
+      {delivered && (
+        <View className="mt-5 bg-card p-4 rounded-2xl border border-border">
+          <Text className="text-textPrimary font-semibold text-sm mb-2">Send Follow-up Question</Text>
+          <TextInput
+            value={replyText}
+            onChangeText={setReplyText}
+            placeholder="Ask a follow-up question for your clinician…"
+            multiline
+            className="border border-border rounded-xl p-3 text-textPrimary min-h-[72px]"
+          />
+          <TouchableOpacity
+            onPress={() => void handleSendReply()}
+            disabled={sendingReply || replyText.trim().length < 2}
+            className={`mt-3 py-3 rounded-xl items-center ${sendingReply || replyText.trim().length < 2 ? 'bg-primary/40' : 'bg-primary'}`}
+          >
+            <Text className="text-white font-semibold">{sendingReply ? 'Sending…' : 'Send Follow-up'}</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      <View className="p-3 bg-card rounded-xl border border-border mt-5 flex-row items-start mb-8">
         <Feather name="info" size={14} color={COLORS.TEXT_SECONDARY} className="mr-2 mt-0.5" />
         <Text className="text-textSecondary text-xs flex-1">AI output is not shown here. Only a response explicitly reviewed and released by a clinician becomes available.</Text>
       </View>

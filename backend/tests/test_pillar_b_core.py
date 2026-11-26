@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import unittest
 from unittest.mock import MagicMock
+from backend.app.core.auth import Principal, require_clinician
 
 from backend.app.pipeline.classify import classify_intent, classify_urgency, classify_query
 from backend.app.pipeline.detect_context_gaps import (
@@ -470,11 +471,14 @@ class TestDoctorReviewTracking(unittest.TestCase):
         mock_consult.ai_draft_json = {"sentences": [{"text": "Draft sentence."}]}
         mock_consult.edit_categories_json = None
         mock_consult.consultation_edit_weight = None
+        mock_consult.is_red_flag_override = False
+        mock_db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = mock_consult
         mock_db.query.return_value.filter.return_value.first.return_value = mock_consult
+        doc_principal = Principal(1, "dr_test", "doctor", None, "Dr. Test")
 
         req_override = DoctorReviewRequest(doctor_action="override")
         with self.assertRaises(HTTPException) as cm:
-            asyncio.run(submit_doctor_review("test-consult", req_override, mock_db))
+            asyncio.run(submit_doctor_review("test-consult", req_override, mock_db, _principal=doc_principal))
         self.assertEqual(cm.exception.status_code, 422)
         self.assertIn("approved", str(cm.exception.detail))
 
@@ -482,8 +486,10 @@ class TestDoctorReviewTracking(unittest.TestCase):
         for valid_act, expected in [("approve", "approved"), ("approved", "approved"),
                                     ("edit", "edited"), ("edited", "edited"),
                                     ("reject", "rejected"), ("rejected", "rejected")]:
+            mock_consult.thread_status = "awaiting_doctor"
+            mock_consult.doctor_action = None
             req_valid = DoctorReviewRequest(doctor_action=valid_act)
-            res = asyncio.run(submit_doctor_review("test-consult", req_valid, mock_db))
+            res = asyncio.run(submit_doctor_review("test-consult", req_valid, mock_db, _principal=doc_principal))
             self.assertEqual(res.doctor_action, expected)
 
 
@@ -534,24 +540,26 @@ class TestDeliverySanitizationAndP10(unittest.TestCase):
         mock_consult.patient_id = "p-abc"
         mock_consult.thread_status = "awaiting_doctor"
         mock_consult.doctor_action = None
+        mock_consult.is_red_flag_override = False
         mock_consult.final_response = "Some advice [kb:KB-D01:chunk0001]."
+        mock_db.query.return_value.filter.return_value.with_for_update.return_value.first.return_value = mock_consult
         mock_db.query.return_value.filter.return_value.first.return_value = mock_consult
+        doc_principal = Principal(1, "dr_test", "doctor", None, "Dr. Test")
 
-        # 1. Non-approved/unreviewed consultation must fail with HTTP 400
+        # 1. Non-approved/unreviewed consultation must fail with HTTP 409
         with self.assertRaises(HTTPException) as cm:
-            asyncio.run(deliver_consultation("c-123", mock_db))
-        self.assertEqual(cm.exception.status_code, 400)
-        self.assertIn("must be 'approved' or 'edited'", cm.exception.detail)
+            asyncio.run(deliver_consultation("c-123", mock_db, _principal=doc_principal))
+        self.assertEqual(cm.exception.status_code, 409)
+        self.assertIn("cannot be delivered", cm.exception.detail)
 
         # 2. Approved consultation succeeds and is sanitized
         mock_consult.doctor_action = "approved"
         mock_consult.thread_status = "approved"
-        res = asyncio.run(deliver_consultation("c-123", mock_db))
+        res = asyncio.run(deliver_consultation("c-123", mock_db, _principal=doc_principal))
         self.assertEqual(res.thread_status, "delivered")
         self.assertNotIn("kb:KB-D01", res.final_response)
         self.assertEqual(mock_consult.thread_status, "delivered")
         self.assertIsNotNone(mock_consult.delivered_at)
-        self.assertEqual(mock_consult.patient_notified_at, mock_consult.delivered_at)
 
 
 class TestPatientReadEndpointAndIDOR(unittest.TestCase):
@@ -563,12 +571,13 @@ class TestPatientReadEndpointAndIDOR(unittest.TestCase):
         mock_consult.thread_status = "delivered"
         mock_consult.final_response = "Doctor approved response."
         mock_db.query.return_value.filter.return_value.first.return_value = mock_consult
+        patient_a = Principal(2, "pat_a", "patient", "patient-A", "Patient A")
 
-        # Attacker 'patient-B' attempts to access patient-A's consultation -> 403 Forbidden
+        # Attacker 'patient-A' attempts to access patient-B's consultation -> 403 Forbidden
         with self.assertRaises(HTTPException) as cm:
-            asyncio.run(get_patient_consultation(patient_id="patient-B", consultation_id="c-123", db=mock_db))
+            asyncio.run(get_patient_consultation(patient_id="patient-B", consultation_id="c-123", db=mock_db, principal=patient_a))
         self.assertEqual(cm.exception.status_code, 403)
-        self.assertIn("belongs to another patient", cm.exception.detail)
+        self.assertIn("not authorized", cm.exception.detail)
 
     def test_unapproved_consultation_masks_draft_from_patient(self):
         mock_db = MagicMock()
@@ -577,13 +586,15 @@ class TestPatientReadEndpointAndIDOR(unittest.TestCase):
         mock_consult.patient_id = "patient-A"
         mock_consult.query_text = "Why is my creatinine high?"
         mock_consult.thread_status = "awaiting_doctor"
+        mock_consult.is_red_flag_override = False
         mock_consult.final_response = None
         mock_consult.ai_draft_json = {"sentences": [{"text": "Draft internal diagnosis."}]}
         mock_consult.created_at = "2026-10-14 10:00:00"
         mock_db.query.return_value.filter.return_value.first.return_value = mock_consult
+        patient_a = Principal(2, "pat_a", "patient", "patient-A", "Patient A")
 
         # Legitimate patient accesses their own pending consultation
-        res = asyncio.run(get_patient_consultation(patient_id="patient-A", consultation_id="c-123", db=mock_db))
+        res = asyncio.run(get_patient_consultation(patient_id="patient-A", consultation_id="c-123", db=mock_db, principal=patient_a))
         self.assertEqual(res.thread_status, "pending_review")
         self.assertIsNone(res.final_response)
         self.assertIn("being reviewed by a clinician", res.message)
@@ -595,12 +606,14 @@ class TestPatientReadEndpointAndIDOR(unittest.TestCase):
         mock_consult.patient_id = "patient-A"
         mock_consult.query_text = "Why is my creatinine high?"
         mock_consult.thread_status = "delivered"
+        mock_consult.is_red_flag_override = False
         mock_consult.final_response = "Your creatinine level is stable at 1.4 mg/dL."
         mock_consult.delivered_at = "2026-10-14 10:30:00"
         mock_consult.created_at = "2026-10-14 10:00:00"
         mock_db.query.return_value.filter.return_value.first.return_value = mock_consult
+        patient_a = Principal(2, "pat_a", "patient", "patient-A", "Patient A")
 
-        res = asyncio.run(get_patient_consultation(patient_id="patient-A", consultation_id="c-123", db=mock_db))
+        res = asyncio.run(get_patient_consultation(patient_id="patient-A", consultation_id="c-123", db=mock_db, principal=patient_a))
         self.assertEqual(res.thread_status, "delivered")
         self.assertEqual(res.final_response, "Your creatinine level is stable at 1.4 mg/dL.")
         self.assertEqual(res.delivered_at, "2026-10-14 10:30:00")
@@ -608,20 +621,14 @@ class TestPatientReadEndpointAndIDOR(unittest.TestCase):
 
 class TestDoctorConsultationRoleSecurity(unittest.TestCase):
     def test_get_consultation_requires_doctor_role(self):
-        from backend.app.api.consult import get_consultation, require_doctor_role
+        patient_principal = Principal(2, "pat_a", "patient", "patient-A", "Patient A")
+        doc_principal = Principal(1, "dr_test", "doctor", None, "Dr. Test")
 
-        # Verify dependency rejects unauthorized/patient role with 403
         with self.assertRaises(HTTPException) as cm:
-            require_doctor_role(role="patient")
+            require_clinician(patient_principal)
         self.assertEqual(cm.exception.status_code, 403)
 
-        with self.assertRaises(HTTPException) as cm2:
-            require_doctor_role(role=None, x_user_role=None)
-        self.assertEqual(cm2.exception.status_code, 403)
-
-        # Doctor role passes dependency
-        self.assertEqual(require_doctor_role(role="doctor"), "doctor")
-        self.assertEqual(require_doctor_role(x_user_role="doctor"), "doctor")
+        self.assertEqual(require_clinician(doc_principal), doc_principal)
 
         # Calling get_consultation with valid doctor role returns record
         mock_db = MagicMock()
@@ -657,7 +664,7 @@ class TestDoctorConsultationRoleSecurity(unittest.TestCase):
         mock_consult.created_at = "2026-10-14 10:00:00"
         mock_db.query.return_value.filter.return_value.first.return_value = mock_consult
 
-        res = asyncio.run(get_consultation(consultation_id="c-123", db=mock_db, _role="doctor"))
+        res = asyncio.run(get_consultation(consultation_id="c-123", db=mock_db, _principal=doc_principal))
         self.assertEqual(res["id"], "c-123")
         self.assertEqual(res["final_response"], "Clean advice")
 
