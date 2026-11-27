@@ -110,8 +110,9 @@ def get_conversation_thread(
                 "timestamp": str(consultation.query_received_at or consultation.created_at),
             }
         ]
+        followups = []
         if consultation.final_response and (principal.is_clinician or consultation.thread_status == "delivered"):
-            messages.append({
+            followups.append({
                 "id": f"m-doc-{consultation.id[:8]}",
                 "role": "doctor",
                 "content": consultation.final_response,
@@ -124,12 +125,14 @@ def get_conversation_thread(
             .all()
         )
         for rep in replies:
-            messages.append({
+            followups.append({
                 "id": rep.id,
                 "role": rep.sender_role,
                 "content": rep.content,
                 "timestamp": str(rep.created_at),
             })
+        followups.sort(key=lambda m: m["timestamp"])
+        messages.extend(followups)
         # Red-flag threads must always surface emergency guidance, including in
         # the chat thread view, regardless of any downstream response state.
         emergency_guidance = (
@@ -175,6 +178,25 @@ def post_thread_reply(
 
     redflag = evaluate_red_flags(cleaned)
     now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+    # Preserve the previous clinician-delivered response in consultation_replies
+    # before reopening the consultation for the new follow-up turn.
+    if consultation.final_response and consultation.thread_status == "delivered":
+        prior_ts = consultation.doctor_reviewed_at or consultation.delivered_at or consultation.updated_at or now
+        if prior_ts >= now:
+            prior_ts = now - datetime.timedelta(microseconds=1)
+        db.add(
+            ConsultationReply(
+                id=str(uuid.uuid4()),
+                consultation_id=consultation.id,
+                patient_id=consultation.patient_id,
+                sender_user_id=principal.user_id,
+                sender_role="doctor",
+                content=consultation.final_response,
+                created_at=prior_ts,
+            )
+        )
+        consultation.final_response = None
 
     reply = ConsultationReply(
         id=str(uuid.uuid4()),

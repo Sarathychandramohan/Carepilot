@@ -98,7 +98,13 @@ export function ConsultationReviewPage() {
           if (thread?.messages?.length) {
             setThreadMessages(thread.messages);
           }
-          if (data.ai_draft?.sentences && data.ai_draft.sentences.length > 0) {
+          const isFollowUpTurn =
+            (thread?.messages?.length ?? 0) > 1 &&
+            thread?.messages?.[thread.messages.length - 1]?.role === 'patient';
+          if (isFollowUpTurn && !data.final_response) {
+            setDraftContent('');
+            setIsEditing(true);
+          } else if (data.ai_draft?.sentences && data.ai_draft.sentences.length > 0) {
             setDraftContent(data.ai_draft.sentences.map(s => s.text).join(' '));
           } else if (data.final_response) {
             setDraftContent(data.final_response);
@@ -296,8 +302,6 @@ export function ConsultationReviewPage() {
       toast.success('Response approved and released in the patient portal');
 
       if (isNext) {
-        navigate('/reviews');
-      } else {
         navigate('/reviews');
       }
     } finally {
@@ -610,20 +614,12 @@ export function ConsultationReviewPage() {
                   >
                     <RotateCcw className="w-3.5 h-3.5 mr-1" /> Reset Original
                   </button>
-                  <div className="flex space-x-2">
-                    <button
-                      onClick={() => setIsEditing(false)}
-                      className="px-3 py-1.5 bg-gray-100 text-text-navy hover:bg-gray-200 rounded-lg text-xs font-semibold"
-                    >
-                      Done Editing
-                    </button>
-                    <button
-                      onClick={() => setIsEditing(false)}
-                      className="px-3.5 py-1.5 bg-primary text-white hover:bg-blue-700 rounded-lg text-xs font-bold flex items-center shadow-sm"
-                    >
-                      Done Editing
-                    </button>
-                  </div>
+                  <button
+                    onClick={() => setIsEditing(false)}
+                    className="px-3.5 py-1.5 bg-primary text-white hover:bg-blue-700 rounded-lg text-xs font-bold flex items-center shadow-sm"
+                  >
+                    Done Editing
+                  </button>
                 </div>
               </div>
             )}
@@ -720,36 +716,44 @@ export function ConsultationReviewPage() {
         >
           Reject...
         </button>
-        <div className="flex space-x-3">
-          {!isEditing ? (
-            <button 
-              onClick={() => setIsEditing(true)}
-              className="px-4 py-2 text-text-navy bg-gray-100 rounded-md hover:bg-gray-200 font-medium transition-colors flex items-center"
-            >
-              <Pencil className="w-4 h-4 mr-2 text-primary" /> Edit Response
-            </button>
+        <div className="flex items-center space-x-3">
+          {backendConsultation.is_red_flag_override ? (
+            <span className="text-xs font-semibold text-urgent bg-red-50 border border-red-200 px-3 py-2 rounded-md">
+              Red-flag emergency override active — ordinary portal approval is blocked
+            </span>
           ) : (
-            <button 
-              onClick={() => setIsEditing(false)}
-              className="px-4 py-2 text-text-navy bg-gray-100 rounded-md hover:bg-gray-200 font-medium transition-colors flex items-center"
-            >
-              Done Editing
-            </button>
+            <>
+              {!isEditing ? (
+                <button 
+                  onClick={() => setIsEditing(true)}
+                  className="px-4 py-2 text-text-navy bg-gray-100 rounded-md hover:bg-gray-200 font-medium transition-colors flex items-center"
+                >
+                  <Pencil className="w-4 h-4 mr-2 text-primary" /> Edit Response
+                </button>
+              ) : (
+                <button 
+                  onClick={() => setIsEditing(false)}
+                  className="px-4 py-2 text-text-navy bg-gray-100 rounded-md hover:bg-gray-200 font-medium transition-colors flex items-center"
+                >
+                  Done Editing
+                </button>
+              )}
+              <button 
+                onClick={() => setIsApproveOpen(true)}
+                disabled={isSubmitting}
+                className="px-4 py-2 text-primary border border-primary rounded-md hover:bg-blue-50 font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Approve
+              </button>
+              <button 
+                onClick={() => handleApprove(true)}
+                disabled={isSubmitting}
+                className="px-4 py-2 text-white bg-primary rounded-md hover:bg-blue-700 font-bold transition-colors shadow-sm flex items-center disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                 <CheckCircle2 className="w-4 h-4 mr-2" /> Approve & Release
+              </button>
+            </>
           )}
-          <button 
-            onClick={() => setIsApproveOpen(true)}
-            disabled={isSubmitting}
-            className="px-4 py-2 text-primary border border-primary rounded-md hover:bg-blue-50 font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            Approve
-          </button>
-          <button 
-            onClick={() => handleApprove(true)}
-            disabled={isSubmitting}
-            className="px-4 py-2 text-white bg-primary rounded-md hover:bg-blue-700 font-bold transition-colors shadow-sm flex items-center disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-             <CheckCircle2 className="w-4 h-4 mr-2" /> Approve & Release
-          </button>
          </div>
        </div> : backendConsultation.thread_status === 'approved' ? <div className="bg-white border-t border-border-subtle p-4 flex items-center justify-between"><span className="text-sm text-text-muted">Review is approved but not yet released.</span><button onClick={handleReleaseApproved} disabled={isSubmitting} className="px-4 py-2 text-white bg-primary rounded-md font-bold disabled:opacity-50 disabled:cursor-not-allowed">Release to Patient Portal</button></div> : <div className="bg-white border-t border-border-subtle p-4 text-sm text-text-muted">Review state: <b>{backendConsultation.thread_status}</b>{backendConsultation.doctor_action ? ` · clinician action: ${backendConsultation.doctor_action}` : ''}. No further review transition is available.</div>}
 

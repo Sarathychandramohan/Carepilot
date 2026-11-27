@@ -314,7 +314,7 @@ def load_edit_memory(patient_id: str, db, limit: int = 3) -> list[dict]:
             SELECT query_text, final_response, edit_categories_json, urgency_final
             FROM consultations
             WHERE patient_id = :pid
-              AND doctor_action = 'approved'
+              AND doctor_action IN ('approved', 'edited')
               AND final_response IS NOT NULL
             ORDER BY doctor_reviewed_at DESC
             LIMIT :lim

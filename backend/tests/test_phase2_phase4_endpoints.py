@@ -149,7 +149,9 @@ def test_multiturn_reply_and_redflag_upgrade():
         thread = client.get(f"/api/conversations/{cid}", headers=pat_headers)
         assert thread.status_code == 200
         assert thread.json()["emergencyGuidance"] is not None
-        assert len(thread.json()["messages"]) == 2
+        # Turn 1 patient + Turn 1 preserved doctor response + Turn 2 patient follow-up
+        assert len(thread.json()["messages"]) == 3
+        assert [m["role"] for m in thread.json()["messages"]] == ["patient", "doctor", "patient"]
 
         doc_headers = {"Authorization": f"Bearer {create_access_token(1001)}"}
         doc_thread = client.get(f"/api/conversations/{cid}", headers=doc_headers)
@@ -157,6 +159,40 @@ def test_multiturn_reply_and_redflag_upgrade():
         assert len(doc_thread.json()["messages"]) == 3
     finally:
         db.query(ConsultationReply).filter(ConsultationReply.consultation_id == cid).delete()
+        db.query(Consultation).filter(Consultation.id == cid).delete()
+        db.commit()
+        db.close()
+
+
+def test_rejected_consultation_masks_internal_reason_from_patient():
+    client = TestClient(app)
+    db = SessionLocal()
+    cid = str(uuid.uuid4())
+    pat_id = "000cb105-0f6a-e089-2701-7fa5fdf7ec03"
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    pat_headers = {"Authorization": f"Bearer {create_access_token(1002)}"}
+    try:
+        db.add(
+            Consultation(
+                id=cid,
+                patient_id=pat_id,
+                query_text="Question that clinician rejected",
+                thread_status="rejected",
+                doctor_action="rejected",
+                reject_reason="internal_unsafe_draft",
+                is_eval=True,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.commit()
+        resp = client.get(f"/api/patient/{pat_id}/consultations/{cid}", headers=pat_headers)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["thread_status"] == "rejected"
+        assert body["final_response"] is None
+        assert "internal_unsafe_draft" not in resp.text
+    finally:
         db.query(Consultation).filter(Consultation.id == cid).delete()
         db.commit()
         db.close()

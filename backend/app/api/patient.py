@@ -95,6 +95,22 @@ async def get_patient_consultation(
             created_at=str(row.created_at),
         )
 
+    if row.thread_status == "rejected":
+        return PatientConsultationView(
+            consultation_id=row.id,
+            patient_id=row.patient_id,
+            thread_status="rejected",
+            query_text=row.query_text,
+            final_response=None,
+            message=(
+                EMERGENCY_PORTAL_GUIDANCE
+                if row.is_red_flag_override
+                else "This consultation was closed by a clinician without a portal response."
+            ),
+            delivered_at=None,
+            created_at=str(row.created_at),
+        )
+
     # Pending clinician review or delivery — mask all drafts and clinical internals
     return PatientConsultationView(
         consultation_id=row.id,
@@ -150,6 +166,23 @@ async def list_patient_consultations(
                         else None
                     ),
                     delivered_at=str(row.delivered_at) if row.delivered_at else None,
+                    created_at=str(row.created_at),
+                )
+            )
+        elif row.thread_status == "rejected":
+            results.append(
+                PatientConsultationView(
+                    consultation_id=row.id,
+                    patient_id=row.patient_id,
+                    thread_status="rejected",
+                    query_text=row.query_text,
+                    final_response=None,
+                    message=(
+                        EMERGENCY_PORTAL_GUIDANCE
+                        if row.is_red_flag_override
+                        else "This consultation was closed by a clinician without a portal response."
+                    ),
+                    delivered_at=None,
                     created_at=str(row.created_at),
                 )
             )

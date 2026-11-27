@@ -80,6 +80,7 @@ export default function ConsultationDetailScreen() {
   );
 
   const delivered = consultation.thread_status === 'delivered';
+  const rejected = consultation.thread_status === 'rejected';
   const extraReplies = (thread?.messages || []).filter(
     m => !m.id.startsWith('m-query-') && !m.id.startsWith('m-doc-')
   );
@@ -106,6 +107,11 @@ export default function ConsultationDetailScreen() {
             {consultation.delivered_at && <Text className="text-textSecondary text-xs mt-3">Released {new Date(consultation.delivered_at).toLocaleString()}</Text>}
           </View>
         </>
+      ) : rejected ? (
+        <View className="bg-card p-4 rounded-2xl border border-border">
+          <Text className="text-textPrimary font-bold">Consultation closed</Text>
+          <Text className="text-textSecondary text-sm mt-2">{consultation.message || 'This consultation was closed by a clinician without a portal response.'}</Text>
+        </View>
       ) : (
         <View className="bg-warning/10 p-4 rounded-2xl border border-warning/30">
           <Text className="text-warning font-bold">Pending clinician review</Text>
