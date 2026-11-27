@@ -109,7 +109,8 @@ def test_incompatible_embedding_dimension_fails_closed(monkeypatch, tmp_path):
 
 
 def test_kb_retrieval_gate_remains_disabled():
-    assert settings.kb_retrieval_enabled is False
+    from backend.app.core.settings import Settings
+    assert Settings(_env_file=None).kb_retrieval_enabled is False
 
 
 def test_frozen_kb_evidence_remains_byte_identical():

@@ -110,7 +110,7 @@ def _finalize_manual_required(
     consultation.thread_status = "awaiting_doctor"
     consultation.validation_status = "manual_required"
     consultation.is_high_priority = consultation.urgency_final == "urgent"
-    consultation.updated_at = datetime.datetime.utcnow()
+    consultation.updated_at = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     db.add(consultation)
     db.commit()
     db.refresh(consultation)
@@ -127,7 +127,7 @@ def _finalize_emergency(
     consultation.is_red_flag_override = True
     consultation.urgency_final = "urgent"
     consultation.validation_status = "manual_required"
-    consultation.updated_at = datetime.datetime.utcnow()
+    consultation.updated_at = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     db.add(consultation)
     db.commit()
     db.refresh(consultation)
@@ -168,7 +168,7 @@ def run_pipeline(
             "Ablation arm 'no_classifier' requires explicit evaluation authorization (is_eval=True)."
         )
 
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
     # ── B1: Create consultation record ────────────────────────────────────────
     consultation = Consultation(
@@ -377,7 +377,7 @@ def run_pipeline(
     # ── B6: Doctor queue dispatch ─────────────────────────────────────────────
     consultation.thread_status = "awaiting_doctor"
     consultation.is_high_priority = (consultation.urgency_final == "urgent")
-    consultation.updated_at = datetime.datetime.utcnow()
+    consultation.updated_at = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
     db.add(consultation)
     db.commit()

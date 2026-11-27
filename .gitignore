@@ -134,3 +134,6 @@ rag_knowledge/
 # Pillar C Audit & Backups
 *.sdk57-backup
 docs/audit/evidence/
+
+# Patient Uploaded Documents
+data/uploads/

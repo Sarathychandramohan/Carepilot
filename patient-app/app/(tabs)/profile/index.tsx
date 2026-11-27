@@ -1,5 +1,6 @@
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, TextInput, Alert } from 'react-native';
 import { useEffect, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAuthStore } from '../../../store/authStore';
 import { patientApi, PatientEhrData } from '../../../services/api/patientApi';
 import { apiClient } from '../../../services/api/apiClient';
@@ -39,10 +40,21 @@ export default function ProfileScreen() {
 
     setSaving(true);
     try {
-      const updated = await apiClient.patch<{ full_name: string | null; password_updated: boolean }>(
+      const updated = await apiClient.patch<{
+        full_name: string | null;
+        password_updated: boolean;
+        access_token?: string | null;
+        refresh_token?: string | null;
+      }>(
         '/api/auth/profile',
         payload
       );
+      if (updated.access_token) {
+        await AsyncStorage.setItem('carepilot:access-token', updated.access_token);
+      }
+      if (updated.refresh_token) {
+        await AsyncStorage.setItem('carepilot:refresh-token', updated.refresh_token);
+      }
       if (updated.full_name) {
         updateDisplayName(updated.full_name);
       }

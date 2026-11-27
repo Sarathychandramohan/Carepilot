@@ -30,10 +30,21 @@ export function SettingsPage() {
 
     setSaving(true);
     try {
-      const updated = await apiClient.patch<{ full_name: string | null; password_updated: boolean }>(
+      const updated = await apiClient.patch<{
+        full_name: string | null;
+        password_updated: boolean;
+        access_token?: string | null;
+        refresh_token?: string | null;
+      }>(
         '/api/auth/profile',
         payload
       );
+      if (updated.access_token) {
+        localStorage.setItem('carepilot:access-token', updated.access_token);
+      }
+      if (updated.refresh_token) {
+        localStorage.setItem('carepilot:refresh-token', updated.refresh_token);
+      }
       if (updated.full_name) {
         updateName(updated.full_name);
       }

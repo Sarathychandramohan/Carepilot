@@ -58,6 +58,7 @@ export function ConsultationReviewPage() {
   const [isRejectOpen, setIsRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('factual_correction');
   const [backendConsultation, setBackendConsultation] = useState<BackendConsultationDetail | null>(null);
+  const [threadMessages, setThreadMessages] = useState<Array<{ id: string; role: 'patient' | 'doctor'; content: string; timestamp: string }>>([]);
   const [reviewStartTime] = useState(Date.now());
   const [selectedCategories, setSelectedCategories] = useState<Record<string, boolean>>({ no_change: true });
   const [patientEhr, setPatientEhr] = useState<PatientEhrData | null>(null);
@@ -88,9 +89,15 @@ export function ConsultationReviewPage() {
   
   useEffect(() => {
     if (id) {
-      consultationApi.getConsultation(id)
-        .then(data => {
+      Promise.all([
+        consultationApi.getConsultation(id),
+        consultationApi.getConversationThread(id).catch(() => null),
+      ])
+        .then(([data, thread]) => {
           setBackendConsultation(data);
+          if (thread?.messages?.length) {
+            setThreadMessages(thread.messages);
+          }
           if (data.ai_draft?.sentences && data.ai_draft.sentences.length > 0) {
             setDraftContent(data.ai_draft.sentences.map(s => s.text).join(' '));
           } else if (data.final_response) {
@@ -149,7 +156,9 @@ export function ConsultationReviewPage() {
     threadStatus: backendConsultation!.thread_status as any,
     urgency: backendConsultation!.urgency_final,
     intent: backendConsultation!.intent as any,
-    messages: [{ id: 'm1', consultationId: backendConsultation!.id, role: 'patient' as const, content: backendConsultation!.query_text, timestamp: backendConsultation!.created_at }],
+    messages: threadMessages.length > 0
+      ? threadMessages.map(m => ({ ...m, consultationId: backendConsultation!.id }))
+      : [{ id: 'm1', consultationId: backendConsultation!.id, role: 'patient' as const, content: backendConsultation!.query_text, timestamp: backendConsultation!.created_at }],
     createdAt: backendConsultation!.created_at,
     updatedAt: backendConsultation!.created_at,
     aiDraft: backendConsultation!.ai_draft?.sentences ? {

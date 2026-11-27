@@ -51,6 +51,7 @@ class User(Base):
     password_hash = Column(String(255))
     patient_id = Column(String(36), ForeignKey("patients.id"), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
+    token_version = Column(Integer, default=1, server_default="1", nullable=False)
 
 
 # ---------------------------------------------------------------------------

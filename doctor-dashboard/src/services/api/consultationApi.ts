@@ -106,6 +106,16 @@ export const consultationApi = {
   getConsultation: (id: string) =>
     apiClient.get<BackendConsultationDetail>(`/api/consult/${id}`),
 
+  getConversationThread: (id: string) =>
+    apiClient.get<{
+      id: string;
+      patientId: string;
+      threadStatus: string;
+      turnCount?: number;
+      messages: Array<{ id: string; role: 'patient' | 'doctor'; content: string; timestamp: string }>;
+      emergencyGuidance?: string | null;
+    }>(`/api/conversations/${id}`),
+
   submitReview: (id: string, payload: DoctorReviewPayload) =>
     apiClient.post<DoctorReviewResponse>(`/api/consult/${id}/review`, payload),
 

@@ -118,6 +118,19 @@ def _get_embedder():
         if not model_path.is_absolute() or not model_path.is_dir():
             raise RuntimeError("Configured local embedding model snapshot is unavailable")
 
+        # Reuse the verified classifier embedder singleton when pointing to the
+        # exact same local snapshot directory so we don't load BGE twice in RAM.
+        try:
+            from backend.app.pipeline import classify as _classify_mod
+            if _classify_mod._EMBEDDER is not None:
+                approved_resolved = Path(settings.embedding_model_path).expanduser().resolve()
+                if model_path.resolve() == approved_resolved and getattr(settings, "embedding_model_revision", ""):
+                    if model_path.resolve().name == settings.embedding_model_revision:
+                        _EMBEDDER = _classify_mod._EMBEDDER
+                        return _EMBEDDER
+        except Exception:
+            pass
+
         from sentence_transformers import SentenceTransformer
 
         try:

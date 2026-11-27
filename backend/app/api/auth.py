@@ -14,7 +14,7 @@ from backend.app.core.auth import (
     REFRESH_TOKEN_TTL_MINUTES,
     create_access_token,
     create_refresh_token,
-    decode_refresh_token,
+    decode_refresh_token_claims,
     get_current_principal,
     hash_password,
     verify_password,
@@ -68,12 +68,15 @@ class ProfileUpdateResponse(BaseModel):
     full_name: str | None
     role: str
     password_updated: bool
+    access_token: str | None = None
+    refresh_token: str | None = None
 
 
 def _build_login_response(user: User, role: str) -> LoginResponse:
+    ver = int(getattr(user, "token_version", 1) or 1)
     return LoginResponse(
-        access_token=create_access_token(user.id),
-        refresh_token=create_refresh_token(user.id),
+        access_token=create_access_token(user.id, token_version=ver),
+        refresh_token=create_refresh_token(user.id, token_version=ver),
         expires_in_seconds=settings.auth_token_ttl_minutes * 60,
         refresh_expires_in_seconds=REFRESH_TOKEN_TTL_MINUTES * 60,
         user_id=user.id,
@@ -106,10 +109,12 @@ def login(req: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
 
 @router.post("/refresh", response_model=LoginResponse, dependencies=[Depends(rate_limit("auth_refresh", 30, 60))])
 def refresh_tokens(req: RefreshRequest, db: Session = Depends(get_db)) -> LoginResponse:
-    user_id = decode_refresh_token(req.refresh_token.strip())
+    user_id, token_ver = decode_refresh_token_claims(req.refresh_token.strip())
     user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or inactive account")
+    if int(getattr(user, "token_version", 1) or 1) != token_ver:
+        raise HTTPException(status_code=401, detail="Refresh token has been revoked")
     role = (user.role or "").strip().lower()
     if role not in CLINICIAN_ROLES and role != "patient":
         raise HTTPException(status_code=403, detail="Account role is not authorized")
@@ -138,6 +143,7 @@ def update_profile(
         if not verify_password(req.current_password, user.password_hash):
             raise HTTPException(status_code=401, detail="Current password is incorrect")
         user.password_hash = hash_password(req.new_password)
+        user.token_version = int(getattr(user, "token_version", 1) or 1) + 1
         password_updated = True
 
     if req.full_name is not None:
@@ -149,10 +155,13 @@ def update_profile(
     db.commit()
     db.refresh(user)
 
+    ver = int(getattr(user, "token_version", 1) or 1)
     return ProfileUpdateResponse(
         user_id=user.id,
         username=user.username,
         full_name=user.full_name,
         role=(user.role or "").strip().lower(),
         password_updated=password_updated,
+        access_token=create_access_token(user.id, token_version=ver) if password_updated else None,
+        refresh_token=create_refresh_token(user.id, token_version=ver) if password_updated else None,
     )

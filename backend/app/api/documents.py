@@ -131,7 +131,7 @@ def upload_patient_document(
         category=category,
         size_bytes=len(raw_bytes),
         storage_path=str(disk_path),
-        created_at=datetime.datetime.utcnow(),
+        created_at=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
     )
     db.add(row)
     db.commit()

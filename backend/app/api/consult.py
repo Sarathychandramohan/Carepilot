@@ -14,7 +14,7 @@ from typing import Optional
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 import datetime
@@ -76,8 +76,7 @@ class ConsultResponse(BaseModel):
     citation_entailment_score: Optional[float]
     emergency_guidance: Optional[str] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class DoctorReviewRequest(BaseModel):
@@ -337,7 +336,7 @@ async def submit_doctor_review(
     weight = compute_consultation_edit_weight(cats)
     distances = compute_edit_distances(draft_text, final_response or "")
 
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     row.doctor_action = canonical_action
     row.reject_reason = req.reject_reason
     row.final_response = final_response if canonical_action != "rejected" else None
@@ -420,7 +419,7 @@ async def deliver_consultation(
     if not clean_text:
         raise HTTPException(status_code=400, detail="Cannot deliver empty consultation response")
 
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     row.final_response = clean_text
     row.delivered_at = now
     row.thread_status = "delivered"

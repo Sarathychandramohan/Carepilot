@@ -174,7 +174,7 @@ def post_thread_reply(
     authorize_patient(principal, consultation.patient_id)
 
     redflag = evaluate_red_flags(cleaned)
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
     reply = ConsultationReply(
         id=str(uuid.uuid4()),

@@ -95,7 +95,9 @@ def _secret() -> bytes:
 REFRESH_TOKEN_TTL_MINUTES = 60 * 24 * 7
 
 
-def create_access_token(user_id: int, *, now: dt.datetime | None = None) -> str:
+def create_access_token(
+    user_id: int, *, token_version: int = 1, now: dt.datetime | None = None
+) -> str:
     issued = now or dt.datetime.now(dt.timezone.utc)
     expires = issued + dt.timedelta(minutes=settings.auth_token_ttl_minutes)
     payload = {
@@ -104,13 +106,16 @@ def create_access_token(user_id: int, *, now: dt.datetime | None = None) -> str:
         "exp": int(expires.timestamp()),
         "iss": settings.auth_token_issuer,
         "typ": "access",
+        "ver": int(token_version),
     }
     body = _b64encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode())
     signature = _b64encode(hmac.new(_secret(), body.encode(), hashlib.sha256).digest())
     return f"{body}.{signature}"
 
 
-def create_refresh_token(user_id: int, *, now: dt.datetime | None = None) -> str:
+def create_refresh_token(
+    user_id: int, *, token_version: int = 1, now: dt.datetime | None = None
+) -> str:
     issued = now or dt.datetime.now(dt.timezone.utc)
     expires = issued + dt.timedelta(minutes=REFRESH_TOKEN_TTL_MINUTES)
     payload = {
@@ -119,13 +124,14 @@ def create_refresh_token(user_id: int, *, now: dt.datetime | None = None) -> str
         "exp": int(expires.timestamp()),
         "iss": settings.auth_token_issuer,
         "typ": "refresh",
+        "ver": int(token_version),
     }
     body = _b64encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode())
     signature = _b64encode(hmac.new(_secret(), body.encode(), hashlib.sha256).digest())
     return f"{body}.{signature}"
 
 
-def _decode_token(token: str, *, expected_type: str, now: dt.datetime | None = None) -> int:
+def _decode_token_payload(token: str, *, expected_type: str, now: dt.datetime | None = None) -> dict:
     try:
         body, supplied_signature = token.split(".", 1)
         expected = _b64encode(hmac.new(_secret(), body.encode(), hashlib.sha256).digest())
@@ -138,7 +144,7 @@ def _decode_token(token: str, *, expected_type: str, now: dt.datetime | None = N
         token_type = payload.get("typ", "access")
         if token_type != expected_type:
             raise ValueError("wrong token type")
-        return int(payload["sub"])
+        return payload
     except HTTPException:
         raise
     except Exception as exc:
@@ -150,11 +156,21 @@ def _decode_token(token: str, *, expected_type: str, now: dt.datetime | None = N
 
 
 def decode_access_token(token: str, *, now: dt.datetime | None = None) -> int:
-    return _decode_token(token, expected_type="access", now=now)
+    return int(_decode_token_payload(token, expected_type="access", now=now)["sub"])
 
 
 def decode_refresh_token(token: str, *, now: dt.datetime | None = None) -> int:
-    return _decode_token(token, expected_type="refresh", now=now)
+    return int(_decode_token_payload(token, expected_type="refresh", now=now)["sub"])
+
+
+def decode_access_token_claims(token: str, *, now: dt.datetime | None = None) -> tuple[int, int]:
+    payload = _decode_token_payload(token, expected_type="access", now=now)
+    return int(payload["sub"]), int(payload.get("ver", 1))
+
+
+def decode_refresh_token_claims(token: str, *, now: dt.datetime | None = None) -> tuple[int, int]:
+    payload = _decode_token_payload(token, expected_type="refresh", now=now)
+    return int(payload["sub"]), int(payload.get("ver", 1))
 
 
 def get_current_principal(
@@ -167,10 +183,16 @@ def get_current_principal(
             detail="Authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    user_id = decode_access_token(credentials.credentials)
+    user_id, token_ver = decode_access_token_claims(credentials.credentials)
     user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or inactive account")
+    if int(getattr(user, "token_version", 1) or 1) != token_ver:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     role = (user.role or "").strip().lower()
     if role not in CLINICIAN_ROLES and role != "patient":
         raise HTTPException(status_code=403, detail="Account role is not authorized")
