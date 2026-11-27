@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Calendar, Clock, XCircle, RefreshCw, CheckCircle2, XOctagon } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { appointmentApi, AppointmentRow, AppointmentStatus } from '../services/api/appointmentApi';
@@ -21,8 +21,6 @@ const STATUS_CHIP: Record<AppointmentStatus, { label: string; className: string 
 function formatProposedTime(row: AppointmentRow): string {
   if (row.proposed_start_at) {
     try {
-      // The stored instant is timezone-aware; the portal renders it in the
-      // viewer's local wall-clock time.
       return new Date(row.proposed_start_at).toLocaleString([], {
         dateStyle: 'medium',
         timeStyle: 'short',
@@ -38,61 +36,44 @@ function formatProposedTime(row: AppointmentRow): string {
 }
 
 export function AppointmentsPage() {
-  const [rows, setRows] = useState<AppointmentRow[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const queryClient = useQueryClient();
 
-  const loadRows = useCallback(async () => {
-    setIsLoading(true);
-    setLoadError(null);
-    try {
-      const data = await appointmentApi.listMine();
-      setRows(data);
-    } catch (err) {
-      setRows(null);
-      setLoadError(err instanceof Error ? err.message : 'Appointment recommendations unavailable');
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const { data: rows, error, isFetching, refetch } = useQuery({
+    queryKey: ['appointments', 'mine'],
+    queryFn: () => appointmentApi.listMine(),
+  });
 
-  useEffect(() => {
-    void loadRows();
-  }, [loadRows]);
-
-  const handleCancel = async (appointmentId: string) => {
-    if (cancellingId) return;
-    setCancellingId(appointmentId);
-    try {
-      const updated = await appointmentApi.cancel(appointmentId);
-      setRows(current =>
-        current ? current.map(r => (r.appointment_id === updated.appointment_id ? updated : r)) : current,
+  const cancelMutation = useMutation({
+    mutationFn: (appointmentId: string) => appointmentApi.cancel(appointmentId),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<AppointmentRow[] | undefined>(['appointments', 'mine'], (current) =>
+        current ? current.map((r) => (r.appointment_id === updated.appointment_id ? updated : r)) : current
       );
       toast.success('Recommendation cancelled');
-    } catch (err) {
-      // 409/403 carry the honest backend reason in the error message.
+    },
+    onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Cancellation was not saved');
-    } finally {
-      setCancellingId(null);
-    }
-  };
+    },
+  });
+
+  const loadError = error instanceof Error ? error.message : error ? 'Appointment recommendations unavailable' : null;
+  const cancellingId = cancelMutation.isPending ? cancelMutation.variables ?? null : null;
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-text-navy">Appointments & Scheduling</h1>
+          <h1 className="text-2xl font-bold text-text-navy">Appointments &amp; Scheduling</h1>
           <p className="text-sm text-text-muted">
             Follow-up recommendations you proposed for consultations, with the patient's portal response.
           </p>
         </div>
         <button
-          onClick={() => void loadRows()}
-          disabled={isLoading}
+          onClick={() => void refetch()}
+          disabled={isFetching}
           className="px-3 py-2 bg-white border border-border-subtle rounded-md text-sm text-text-navy hover:bg-gray-50 flex items-center disabled:opacity-50"
         >
-          <RefreshCw className={cn('w-4 h-4 mr-2', isLoading && 'animate-spin')} /> Refresh
+          <RefreshCw className={cn('w-4 h-4 mr-2', isFetching && 'animate-spin')} /> Refresh
         </button>
       </div>
 
@@ -107,8 +88,8 @@ export function AppointmentsPage() {
           <h2 className="font-bold text-text-navy mt-4">Appointment recommendations unavailable</h2>
           <p className="text-sm text-text-muted mt-2 max-w-xl mx-auto">{loadError}</p>
           <button
-            onClick={() => void loadRows()}
-            disabled={isLoading}
+            onClick={() => void refetch()}
+            disabled={isFetching}
             className="mt-4 px-4 py-2 bg-primary text-white rounded-md text-sm font-bold disabled:opacity-50"
           >
             Try again
@@ -116,7 +97,7 @@ export function AppointmentsPage() {
         </div>
       )}
 
-      {!loadError && rows === null && (
+      {!loadError && rows === undefined && (
         <div className="bg-white p-10 rounded-xl border border-border-subtle text-center">
           <Calendar className="w-10 h-10 text-text-muted mx-auto animate-pulse" />
           <p className="text-sm text-text-muted mt-3">Loading your appointment recommendations…</p>
@@ -137,7 +118,7 @@ export function AppointmentsPage() {
 
       {rows && rows.length > 0 && (
         <div className="space-y-4">
-          {rows.map(row => {
+          {rows.map((row) => {
             const chip = STATUS_CHIP[row.status] ?? STATUS_CHIP.recommended;
             const cancellable = row.status === 'recommended' || row.status === 'patient_confirmed';
             return (
@@ -148,7 +129,9 @@ export function AppointmentsPage() {
                       <span className={cn('px-2.5 py-0.5 rounded-full text-xs font-bold uppercase', chip.className)}>
                         {chip.label}
                       </span>
-                      <span className="text-[11px] font-mono text-text-muted">consultation {row.consultation_id.slice(0, 12)}…</span>
+                      <span className="text-[11px] font-mono text-text-muted">
+                        consultation {row.consultation_id.slice(0, 12)}…
+                      </span>
                     </div>
                     <div className="text-sm text-text-navy flex items-center">
                       <Clock className="w-4 h-4 mr-2 text-text-muted shrink-0" />
@@ -164,7 +147,7 @@ export function AppointmentsPage() {
 
                   {cancellable ? (
                     <button
-                      onClick={() => void handleCancel(row.appointment_id)}
+                      onClick={() => cancelMutation.mutate(row.appointment_id)}
                       disabled={cancellingId !== null}
                       className="shrink-0 px-3 py-2 text-urgent border border-urgent rounded-md hover:bg-red-50 text-sm font-semibold flex items-center disabled:opacity-50 disabled:cursor-not-allowed"
                     >

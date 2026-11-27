@@ -267,7 +267,7 @@ def create_appointment_recommendation(
         follow_up_window=window,
         recommendation_note=req.recommendation_note,
         status="recommended",
-        recommended_at=datetime.datetime.utcnow(),
+        recommended_at=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
     )
     db.add(row)
     try:
@@ -365,7 +365,7 @@ def respond_to_appointment(
         )
 
     appointment.status = canonical
-    appointment.patient_responded_at = datetime.datetime.utcnow()
+    appointment.patient_responded_at = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     appointment.patient_response_note = req.response_note
     try:
         db.commit()

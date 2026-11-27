@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { Search, AlertOctagon } from 'lucide-react';
 import { UrgencyLevel, ConsultationStatus, Consultation } from '../types';
@@ -7,45 +8,38 @@ import { API_BASE_URL } from '../services/api/apiClient';
 
 export function QueuePage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [searchTerm, setSearchTerm] = useState('');
   const [urgencyFilter, setUrgencyFilter] = useState<UrgencyLevel | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<ConsultationStatus | 'all'>('doctor_review');
-  const [backendQueue, setBackendQueue] = useState<Consultation[]>([]);
-  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const { data: backendQueue = [], error } = useQuery({
+    queryKey: ['queue'],
+    queryFn: async () => {
+      const items = await consultationApi.getQueue();
+      const mapped: Consultation[] = items.map((r) => ({
+        id: r.id,
+        patientId: r.patient_id,
+        patientName: r.patient_name || `Patient ${r.patient_id.slice(0, 8)}`,
+        query: r.query_text,
+        status: 'doctor_review',
+        threadStatus: 'awaiting_doctor',
+        intent: r.intent as any,
+        urgency: r.urgency_final,
+        validationStatus: r.validation_status,
+        hasDraft: r.has_draft,
+        isHighPriorityAlert: r.is_high_priority,
+        isRedFlagOverride: r.is_red_flag_override,
+        messages: [{ id: 'm1', consultationId: r.id, role: 'patient', content: r.query_text, timestamp: r.created_at }],
+        createdAt: r.created_at,
+        updatedAt: r.created_at,
+      }));
+      return mapped;
+    },
+    refetchInterval: 15_000,
+  });
 
   useEffect(() => {
-    let isMounted = true;
-    const loadQueue = async () => {
-      try {
-        const items = await consultationApi.getQueue();
-        if (!isMounted) return;
-        const mapped: Consultation[] = items.map(r => ({
-          id: r.id,
-          patientId: r.patient_id,
-          patientName: r.patient_name || `Patient ${r.patient_id.slice(0, 8)}`,
-          query: r.query_text,
-          status: 'doctor_review',
-          threadStatus: 'awaiting_doctor',
-          intent: r.intent as any,
-          urgency: r.urgency_final,
-          validationStatus: r.validation_status,
-          hasDraft: r.has_draft,
-          isHighPriorityAlert: r.is_high_priority,
-          isRedFlagOverride: r.is_red_flag_override,
-          messages: [{ id: 'm1', consultationId: r.id, role: 'patient', content: r.query_text, timestamp: r.created_at }],
-          createdAt: r.created_at,
-          updatedAt: r.created_at,
-        }));
-        setBackendQueue(mapped);
-        setLoadError(null);
-      } catch (err) {
-        if (isMounted) setLoadError(err instanceof Error ? err.message : 'Queue unavailable');
-      }
-    };
-
-    loadQueue();
-    const interval = setInterval(loadQueue, 15000);
-
     let ws: WebSocket | null = null;
     const token = localStorage.getItem('carepilot:access-token');
     if (token) {
@@ -53,38 +47,40 @@ export function QueuePage() {
         const wsBase = API_BASE_URL.replace(/^http/, 'ws');
         ws = new WebSocket(`${wsBase}/ws/queue?token=${encodeURIComponent(token)}`);
         ws.onmessage = () => {
-          if (isMounted) void loadQueue();
+          void queryClient.invalidateQueries({ queryKey: ['queue'] });
         };
       } catch {
-        // Fallback polling remains active
+        // Fallback polling remains active via TanStack Query refetchInterval
       }
     }
 
     return () => {
-      isMounted = false;
-      clearInterval(interval);
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
         ws.close();
       }
     };
-  }, []);
+  }, [queryClient]);
 
+  const loadError = error instanceof Error ? error.message : error ? 'Queue unavailable' : null;
   const allItems = backendQueue;
 
   const highPriorityAlerts = allItems.filter(
-    c => c.status === 'doctor_review' && (c.urgency === 'urgent' || c.isHighPriorityAlert || c.isRedFlagOverride)
+    (c) => c.status === 'doctor_review' && (c.urgency === 'urgent' || c.isHighPriorityAlert || c.isRedFlagOverride)
   );
 
-  const filtered = allItems.filter(c => {
-    const matchesSearch = c.patientName.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                          c.query.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesUrgency = urgencyFilter === 'all' || c.urgency === urgencyFilter;
-    const matchesStatus = statusFilter === 'all' || c.status === statusFilter;
-    return matchesSearch && matchesUrgency && matchesStatus;
-  }).sort((a, b) => {
-    const weights: Record<string, number> = { urgent: 3, soon: 2, routine: 1 };
-    return (weights[b.urgency || 'routine'] || 0) - (weights[a.urgency || 'routine'] || 0);
-  });
+  const filtered = allItems
+    .filter((c) => {
+      const matchesSearch =
+        c.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        c.query.toLowerCase().includes(searchTerm.toLowerCase());
+      const matchesUrgency = urgencyFilter === 'all' || c.urgency === urgencyFilter;
+      const matchesStatus = statusFilter === 'all' || c.status === statusFilter;
+      return matchesSearch && matchesUrgency && matchesStatus;
+    })
+    .sort((a, b) => {
+      const weights: Record<string, number> = { urgent: 3, soon: 2, routine: 1 };
+      return (weights[b.urgency || 'routine'] || 0) - (weights[a.urgency || 'routine'] || 0);
+    });
 
   return (
     <div className="space-y-6">
@@ -97,7 +93,6 @@ export function QueuePage() {
         </div>
       )}
 
-      {/* MODULE 4: Visually Distinct High-Priority / Red-Flag Priority Alert Banner */}
       {highPriorityAlerts.length > 0 && (
         <div className="bg-red-50 border-2 border-red-500 rounded-lg p-4 flex items-start space-x-3 animate-pulse shadow-md">
           <div className="p-2 bg-red-100 text-urgent rounded-full shrink-0">
@@ -113,11 +108,15 @@ export function QueuePage() {
               </span>
             </div>
             <p className="text-xs text-text-navy mt-1">
-              Urgency classifier & rule-based safety engine flagged critical clinical keywords:
+              Urgency classifier &amp; rule-based safety engine flagged critical clinical keywords:
             </p>
             <div className="mt-2 space-y-1">
-              {highPriorityAlerts.map(a => (
-                <div key={a.id} onClick={() => navigate(`/reviews/${a.id}`)} className="text-xs font-semibold text-urgent hover:underline cursor-pointer flex items-center">
+              {highPriorityAlerts.map((a) => (
+                <div
+                  key={a.id}
+                  onClick={() => navigate(`/reviews/${a.id}`)}
+                  className="text-xs font-semibold text-urgent hover:underline cursor-pointer flex items-center"
+                >
                   • {a.patientName}: "{a.query}" ({a.alertReason || 'Acute symptom risk'})
                 </div>
               ))}
@@ -126,7 +125,6 @@ export function QueuePage() {
         </div>
       )}
 
-      {/* Search & Filter Options */}
       <div className="flex flex-col sm:flex-row gap-4">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-text-muted h-5 w-5" />
@@ -160,30 +158,27 @@ export function QueuePage() {
         </select>
       </div>
 
-      {/* Queue Table with Visually Distinct Red-Flag Styling */}
       <div className="bg-white shadow-sm rounded-lg border border-border-subtle overflow-hidden">
         {filtered.length === 0 ? (
-          <div className="p-8 text-center text-text-muted">
-            You're all caught up. No pending reviews.
-          </div>
+          <div className="p-8 text-center text-text-muted">You're all caught up. No pending reviews.</div>
         ) : (
           <table className="min-w-full divide-y divide-border-subtle">
             <thead className="bg-gray-50">
               <tr>
                 <th className="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Patient</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Query / Thread</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Urgency & Alerts</th>
+                <th className="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Urgency &amp; Alerts</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Status</th>
                 <th className="px-6 py-3 text-right text-xs font-medium text-text-muted uppercase tracking-wider">Action</th>
               </tr>
             </thead>
             <tbody className="bg-white divide-y divide-border-subtle">
-              {filtered.map(c => {
+              {filtered.map((c) => {
                 const isHigh = c.urgency === 'urgent' || c.isHighPriorityAlert || c.isRedFlagOverride;
                 return (
-                  <tr 
-                    key={c.id} 
-                    onClick={() => navigate(`/reviews/${c.id}`)} 
+                  <tr
+                    key={c.id}
+                    onClick={() => navigate(`/reviews/${c.id}`)}
                     className={`hover:bg-gray-50 cursor-pointer transition-colors ${
                       isHigh ? 'bg-red-50/50 border-l-4 border-l-red-500 font-medium' : ''
                     }`}
@@ -204,11 +199,15 @@ export function QueuePage() {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="flex flex-col items-start space-y-1">
-                        <span className={`text-xs px-2.5 py-1 rounded-full font-bold ${
-                          c.urgency === 'urgent' ? 'bg-red-100 text-urgent border border-urgent/30' :
-                          c.urgency === 'soon' ? 'bg-yellow-100 text-warning border border-warning/30' :
-                          'bg-blue-100 text-primary border border-primary/30'
-                        }`}>
+                        <span
+                          className={`text-xs px-2.5 py-1 rounded-full font-bold ${
+                            c.urgency === 'urgent'
+                              ? 'bg-red-100 text-urgent border border-urgent/30'
+                              : c.urgency === 'soon'
+                                ? 'bg-yellow-100 text-warning border border-warning/30'
+                                : 'bg-blue-100 text-primary border border-primary/30'
+                          }`}
+                        >
                           {c.urgency?.toUpperCase()}
                         </span>
                         {isHigh && (
@@ -224,9 +223,7 @@ export function QueuePage() {
                       </span>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-right">
-                      <button className="text-primary hover:text-blue-700 font-bold text-sm">
-                        Review
-                      </button>
+                      <button className="text-primary hover:text-blue-700 font-bold text-sm">Review</button>
                     </td>
                   </tr>
                 );

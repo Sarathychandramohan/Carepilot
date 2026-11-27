@@ -138,4 +138,25 @@ export const apiClient = {
 
   delete: <T>(endpoint: string, options?: RequestOptions) =>
     request<T>(endpoint, { method: 'DELETE', ...options }),
+
+  fetchBlob: async (endpoint: string, allowRefresh = true): Promise<Blob> => {
+    const token = await AsyncStorage.getItem('carepilot:access-token');
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const resp = await fetch(`${API_BASE_URL}${endpoint}`, { method: 'GET', headers });
+    if (resp.status === 401 && token && allowRefresh) {
+      const nextToken = await tryRefreshAccessToken();
+      if (nextToken) {
+        return apiClient.fetchBlob(endpoint, false);
+      }
+    }
+    if (!resp.ok) {
+      if (resp.status === 401 && token && unauthorizedHandler) {
+        unauthorizedHandler();
+      }
+      throw new ApiError(resp.status, `HTTP ${resp.status}`);
+    }
+    return resp.blob();
+  },
 };

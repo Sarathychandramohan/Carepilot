@@ -26,6 +26,7 @@ export default function DocumentsScreen() {
   const [docs, setDocs] = useState<PatientDocumentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadDocs = useCallback(async () => {
@@ -70,6 +71,18 @@ export default function DocumentsScreen() {
     }
   };
 
+  const handleDownload = async (doc: PatientDocumentItem) => {
+    if (!user || downloadingId) return;
+    setDownloadingId(doc.id);
+    try {
+      await documentApi.downloadDocument(user.id, doc.id, doc.filename);
+    } catch (err) {
+      Alert.alert('Download unavailable', err instanceof Error ? err.message : 'Could not download file');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   return (
     <ScrollView className="flex-1 bg-background p-4">
       <View className="flex-row items-center justify-between mb-4">
@@ -110,7 +123,17 @@ export default function DocumentsScreen() {
               {doc.category} · {(doc.sizeBytes / 1024).toFixed(1)} KB · {new Date(doc.createdAt).toLocaleDateString()}
             </Text>
           </View>
-          <Feather name="file-text" size={18} color={COLORS.PRIMARY} />
+          <TouchableOpacity
+            onPress={() => void handleDownload(doc)}
+            disabled={downloadingId === doc.id}
+            className="p-2 rounded-lg bg-primary/10"
+          >
+            {downloadingId === doc.id ? (
+              <ActivityIndicator size="small" color={COLORS.PRIMARY} />
+            ) : (
+              <Feather name="download" size={18} color={COLORS.PRIMARY} />
+            )}
+          </TouchableOpacity>
         </View>
       ))}
     </ScrollView>
