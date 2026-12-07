@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 import datetime
 
 from backend.app.db.models_v3 import Consultation, KBDocument, Patient
-from backend.app.db.session import get_db
+from backend.app.db.session import get_db, get_ehr_db
 from backend.app.core.auth import Principal, require_clinician, require_patient
 from backend.app.core.rate_limit import rate_limit
 from backend.app.pipeline.orchestrator import run_pipeline
@@ -126,6 +126,16 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
 
 
+def _iso_utc(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, datetime.datetime):
+        return str(value)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    return value.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -135,6 +145,7 @@ async def submit_consultation(
     req: ConsultRequest,
     db: Session = Depends(get_db),
     principal: Principal = Depends(require_patient),
+    ehr_db: Session = Depends(get_ehr_db),
 ) -> ConsultResponse:
     """
     Submit a patient query through the full Pillar B pipeline (P1→P8).
@@ -154,7 +165,8 @@ async def submit_consultation(
         )
     if req.patient_id != principal.patient_id:
         raise HTTPException(status_code=403, detail="Cannot submit for another patient")
-    if not db.query(Patient.id).filter(Patient.id == principal.patient_id).first():
+    ehr_session = ehr_db if isinstance(ehr_db, Session) else db
+    if not ehr_session.query(Patient.id).filter(Patient.id == principal.patient_id).first():
         raise HTTPException(status_code=404, detail="Linked patient record not found")
 
     try:
@@ -162,6 +174,7 @@ async def submit_consultation(
             patient_id=principal.patient_id,
             query_text=req.query_text,
             db=db,
+            ehr_db=ehr_session,
             ablation_config=req.ablation_config,
             edit_memory=req.edit_memory,
             is_eval=req.is_eval,
@@ -217,6 +230,7 @@ async def get_consultation(
     consultation_id: str,
     db: Session = Depends(get_db),
     _principal: Principal = Depends(require_clinician),
+    ehr_db: Session = Depends(get_ehr_db),
 ) -> dict:
     """
     Retrieve a single clinical consultation record by ID (clinician view).
@@ -227,13 +241,14 @@ async def get_consultation(
     if not row:
         raise HTTPException(status_code=404, detail="Consultation not found")
 
+    ehr_session = ehr_db if isinstance(ehr_db, Session) else db
     kb_chunks = list(row.kb_chunks_json or [])
     doc_ids = list({c.get("doc_id") for c in kb_chunks if isinstance(c, dict) and c.get("doc_id")})
     if doc_ids:
         try:
             kb_docs = {
                 d.doc_id: d
-                for d in db.query(KBDocument).filter(KBDocument.doc_id.in_(doc_ids)).all()
+                for d in ehr_session.query(KBDocument).filter(KBDocument.doc_id.in_(doc_ids)).all()
             }
             enriched = []
             for chunk in kb_chunks:
@@ -284,10 +299,10 @@ async def get_consultation(
         "edr_word": row.edr_word,
         "is_eval": row.is_eval,
         "doctor_review_seconds": row.doctor_review_seconds,
-        "doctor_reviewed_at": str(row.doctor_reviewed_at) if row.doctor_reviewed_at else None,
-        "delivered_at": str(row.delivered_at) if row.delivered_at else None,
+        "doctor_reviewed_at": _iso_utc(row.doctor_reviewed_at),
+        "delivered_at": _iso_utc(row.delivered_at),
         "approval_version": int(getattr(row, "approval_version", 1) or 1),
-        "created_at": str(row.created_at),
+        "created_at": _iso_utc(row.created_at),
     }
 
 
@@ -424,7 +439,7 @@ async def submit_doctor_review(
         edit_distance_words=row.edit_distance_words,
         edr_char=row.edr_char,
         edr_word=row.edr_word,
-        doctor_reviewed_at=str(row.doctor_reviewed_at),
+        doctor_reviewed_at=_iso_utc(row.doctor_reviewed_at) or str(row.doctor_reviewed_at),
         approval_version=int(getattr(row, "approval_version", 1) or 1),
         claim_support_score=getattr(row, "claim_support_score", None),
         claim_support_json=getattr(row, "claim_support_json", None),

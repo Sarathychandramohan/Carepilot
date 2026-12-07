@@ -18,9 +18,12 @@ import json
 import os
 import secrets
 from pathlib import Path
+import sys
 import psycopg
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
+from backend.app.core.settings import settings
 COMPLEX_PATIENTS_PATH = PROJECT_ROOT / "data" / "manifests" / "complex_patients.json"
 
 
@@ -37,14 +40,7 @@ def hash_password(password: str) -> str:
 
 
 def main():
-    env_p = PROJECT_ROOT / "backend" / ".env"
-    env = {}
-    for line in env_p.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if "=" in line and not line.startswith("#"):
-            k, v = line.split("=", 1)
-            env[k.strip()] = v.strip().strip('"').strip("'")
-    dsn = env["DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://")
+    dsn = settings.consult_db_url.replace("postgresql+psycopg2://", "postgresql://").replace("postgresql+psycopg://", "postgresql://")
 
     # Never embed or print a reusable demo credential in source. Automation may
     # provide DEMO_PASSWORD; interactive provisioning prompts securely.
@@ -79,7 +75,7 @@ def main():
             if "password_hash" not in existing_col_names:
                 cur.execute("ALTER TABLE users ADD COLUMN password_hash VARCHAR(255);")
             if "patient_id" not in existing_col_names:
-                cur.execute("ALTER TABLE users ADD COLUMN patient_id VARCHAR(36) REFERENCES patients(id);")
+                cur.execute("ALTER TABLE users ADD COLUMN patient_id VARCHAR(36);")
             if "is_active" not in existing_col_names:
                 cur.execute("ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE;")
 

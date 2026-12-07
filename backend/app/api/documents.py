@@ -46,6 +46,14 @@ class DocumentOut(BaseModel):
     createdAt: str
 
 
+def _iso_utc(dt: object) -> str:
+    if isinstance(dt, datetime.datetime):
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    return str(dt)
+
+
 def _to_out(row: PatientDocument) -> DocumentOut:
     return DocumentOut(
         id=row.id,
@@ -54,7 +62,7 @@ def _to_out(row: PatientDocument) -> DocumentOut:
         contentType=row.content_type,
         category=row.category,
         sizeBytes=row.size_bytes,
-        createdAt=str(row.created_at),
+        createdAt=_iso_utc(row.created_at),
     )
 
 

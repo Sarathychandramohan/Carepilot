@@ -23,10 +23,17 @@ export interface PatientEhrData {
   address: string | null;
   city: string | null;
   state: string | null;
+  conditionCounts?: {
+    active: number;
+    past: number;
+    total: number;
+    byCategory: Record<string, number>;
+  };
   conditions: Array<{
     id: string;
     description: string;
-    startDate: string;
+    category?: 'disorder' | 'finding' | 'situation' | 'other';
+    startDate: string | null;
     stopDate?: string | null;
     active: boolean;
   }>;

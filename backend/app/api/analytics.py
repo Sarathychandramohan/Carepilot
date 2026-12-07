@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.core.auth import Principal, require_clinician
-from backend.app.db.session import get_db
+from backend.app.db.session import get_db, get_ehr_db
 
 router = APIRouter(prefix="/api/analytics", tags=["Analytics"])
 
@@ -52,7 +52,7 @@ def get_analytics_summary(
 
 @router.get("/eval-runs")
 def list_eval_runs(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_ehr_db),
     _principal: Principal = Depends(require_clinician),
 ) -> list[dict]:
     """Return recorded evaluation runs ordered most-recent first."""

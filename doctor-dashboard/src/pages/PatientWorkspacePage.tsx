@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { patientApi } from '../services/api/patientApi';
 import { ChevronLeft, AlertTriangle, Download, FileText } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { ConditionsPanel } from '../components/ConditionsPanel';
 
 const unavailable = <span className="text-text-muted">Unavailable</span>;
 
@@ -68,34 +69,23 @@ export function PatientWorkspacePage() {
         </div>
       </header>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Section title="Documented conditions">
-          {ehr.conditions.length ? (
-            ehr.conditions.map((c) => (
-              <Item
-                key={c.id}
-                title={c.description || 'Description unavailable'}
-                detail={`${c.active ? 'Active' : 'Historical'} · ${c.startDate || 'date unavailable'}`}
-              />
-            ))
-          ) : (
-            <Empty />
-          )}
-        </Section>
-        <Section title="Medications">
-          {ehr.medications.length ? (
-            ehr.medications.map((m) => (
+      <ConditionsPanel conditions={ehr.conditions} />
+
+      <Section title="Medications">
+        {ehr.medications.length ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {ehr.medications.map((m) => (
               <Item
                 key={m.id}
                 title={m.name || 'Name unavailable'}
                 detail={`${m.active ? 'Recorded active' : 'Stopped'} · dose ${m.dosage || 'unavailable'} · frequency ${m.frequency || 'unavailable'} · ${m.startDate || 'date unavailable'}`}
               />
-            ))
-          ) : (
-            <Empty />
-          )}
-        </Section>
-      </div>
+            ))}
+          </div>
+        ) : (
+          <Empty />
+        )}
+      </Section>
 
       <Section title="Recent laboratory results">
         {ehr.labResults.length ? (

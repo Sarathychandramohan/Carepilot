@@ -21,6 +21,8 @@ export interface PatientAppointmentRow {
   doctor_user_id: number;
   status: AppointmentStatus;
   proposed_start_at: string | null;
+  ai_suggested_start_at?: string | null;
+  patient_suggested_start_at?: string | null;
   follow_up_window: string | null;
   recommendation_note: string | null;
   patient_response_note: string | null;
@@ -35,9 +37,14 @@ export interface PatientAppointmentResponsePayload {
   response_note?: string;
 }
 
+export interface PatientSuggestDatePayload {
+  suggested_start_at: string;
+  response_note?: string;
+}
+
 export const appointmentApi = {
-  /** Patients receive only rows linked to their own portal account. */
-  listMine: () => apiClient.get<PatientAppointmentRow[]>('/api/appointments'),
+  /** Patients receive only rows linked to their own portal account (including AI/suggested dates). */
+  listMine: () => apiClient.get<PatientAppointmentRow[]>('/api/appointments/portal'),
 
   /**
    * Respond to a recommendation ('confirm' | 'decline'). An identical repeat
@@ -46,6 +53,13 @@ export const appointmentApi = {
   respond: (appointmentId: string, payload: PatientAppointmentResponsePayload) =>
     apiClient.post<PatientAppointmentRow>(
       `/api/appointments/${appointmentId}/response`,
+      payload,
+    ),
+
+  /** Suggest an alternative future date/time while keeping status 'recommended'. */
+  suggestDate: (appointmentId: string, payload: PatientSuggestDatePayload) =>
+    apiClient.post<PatientAppointmentRow>(
+      `/api/appointments/${appointmentId}/suggest-date`,
       payload,
     ),
 };

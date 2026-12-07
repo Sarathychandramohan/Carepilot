@@ -9,8 +9,18 @@ from typing import Optional
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from backend.app.db.session import get_db
+from backend.app.db.session import get_db, get_ehr_db
 from backend.app.db.models_v3 import LabResult, Consultation, ConsultationReply, Patient, User
+
+
+def _iso_utc(dt: object) -> Optional[str]:
+    if dt is None:
+        return None
+    if isinstance(dt, datetime.datetime):
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    return str(dt)
 from backend.app.core.settings import settings
 from backend.app.core.llm import DEFAULT_OLLAMA_URL
 from backend.app.pipeline.redflag import evaluate_red_flags
@@ -63,7 +73,10 @@ app.include_router(kb_router)
 
 
 @app.get("/health")
-def health_check(db: Session = Depends(get_db)) -> dict:
+def health_check(
+    db: Session = Depends(get_db),
+    ehr_db: Session = Depends(get_ehr_db),
+) -> dict:
     """Service health check verifying DB connectivity and runtime subsystem flags."""
     db_ok = False
     try:
@@ -71,6 +84,13 @@ def health_check(db: Session = Depends(get_db)) -> dict:
         db_ok = True
     except Exception:
         db_ok = False
+
+    ehr_db_ok = False
+    try:
+        ehr_db.execute(text("SELECT 1"))
+        ehr_db_ok = True
+    except Exception:
+        ehr_db_ok = False
 
     llm_reachable = False
     llm_model = None
@@ -94,13 +114,16 @@ def health_check(db: Session = Depends(get_db)) -> dict:
     )
 
     return {
-        "status": "ok" if db_ok else "degraded",
-        "database_connected": db_ok,
+        "status": "ok" if (db_ok and ehr_db_ok) else "degraded",
+        "database_connected": db_ok and ehr_db_ok,
+        "consultations_db_connected": db_ok,
+        "ehr_db_connected": ehr_db_ok,
         "kb_retrieval_enabled": settings.kb_retrieval_enabled,
         "kb_index_ready": kb_index_ready,
         "classifiers_ready": classifiers_ready,
         "llm_reachable": llm_reachable,
         "llm_model": llm_model,
+        "server_time": _iso_utc(datetime.datetime.now(datetime.timezone.utc)),
         "version": "2.0.0",
     }
 
@@ -129,7 +152,7 @@ def get_conversation_thread(
                 "id": f"m-query-{consultation.id[:8]}",
                 "role": "patient",
                 "content": consultation.query_text,
-                "timestamp": str(consultation.query_received_at or consultation.created_at),
+                "timestamp": _iso_utc(consultation.query_received_at or consultation.created_at),
             }
         ]
         followups = []
@@ -138,7 +161,7 @@ def get_conversation_thread(
                 "id": f"m-doc-{consultation.id[:8]}",
                 "role": "doctor",
                 "content": consultation.final_response,
-                "timestamp": str(consultation.doctor_reviewed_at or consultation.updated_at),
+                "timestamp": _iso_utc(consultation.doctor_reviewed_at or consultation.updated_at),
             })
         replies = (
             db.query(ConsultationReply)
@@ -151,7 +174,7 @@ def get_conversation_thread(
                 "id": rep.id,
                 "role": rep.sender_role,
                 "content": rep.content,
-                "timestamp": str(rep.created_at),
+                "timestamp": _iso_utc(rep.created_at),
             })
         followups.sort(key=lambda m: m["timestamp"])
         messages.extend(followups)
@@ -176,6 +199,7 @@ def post_thread_reply(
     conversation_id: str = Query(...),
     query_text: str = Query(...),
     db: Session = Depends(get_db),
+    ehr_db: Session = Depends(get_ehr_db),
     principal: Principal = Depends(require_patient),
 ):
     """
@@ -269,7 +293,7 @@ def post_thread_reply(
             {"role": r.sender_role, "content": r.content} for r in prior_rows[:-1]
         ]
         try:
-            consultation = run_followup_pipeline(consultation, cleaned, history, db)
+            consultation = run_followup_pipeline(consultation, cleaned, history, db, ehr_db=ehr_db)
         except Exception:
             consultation.ai_draft_json = None
             consultation.validation_status = "manual_required"
@@ -350,7 +374,7 @@ def respond_appointment_request(
 def get_lab_report_trends(
     patient_id: str,
     test_name: str = Query("Creatinine"),
-    db: Session = Depends(get_db),
+    ehr_db: Session = Depends(get_ehr_db),
     principal: Principal = Depends(get_current_principal),
 ):
     """
@@ -361,7 +385,7 @@ def get_lab_report_trends(
 
     # Query real lab results for this patient and test
     all_labs = (
-        db.query(LabResult)
+        ehr_db.query(LabResult)
         .filter(
             LabResult.patient_id == patient_id,
             LabResult.description.ilike(f"%{test_name}%"),
@@ -437,14 +461,14 @@ def get_lab_report_trends(
 @app.get("/api/notifications/doctor/alerts")
 def get_doctor_priority_alerts(
     db: Session = Depends(get_db),
+    ehr_db: Session = Depends(get_ehr_db),
     _principal: Principal = Depends(require_clinician),
 ):
     """
     Module 4: Real priority alert data querying high-urgency or red-flag consultations awaiting review.
     """
     rows = (
-        db.query(Consultation, Patient.first_name, Patient.last_name)
-        .outerjoin(Patient, Consultation.patient_id == Patient.id)
+        db.query(Consultation)
         .filter(
             Consultation.thread_status == "awaiting_doctor",
             Consultation.is_eval == False,
@@ -455,9 +479,19 @@ def get_doctor_priority_alerts(
         .all()
     )
 
+    patient_ids = list({c.patient_id for c in rows if c.patient_id})
+    patient_names: dict[str, str] = {}
+    if patient_ids:
+        for pid, first_name, last_name in (
+            ehr_db.query(Patient.id, Patient.first_name, Patient.last_name)
+            .filter(Patient.id.in_(patient_ids))
+            .all()
+        ):
+            patient_names[pid] = f"{first_name or ''} {last_name or ''}".strip()
+
     alerts = []
-    for c, first_name, last_name in rows:
-        p_name = f"{first_name} {last_name}".strip() if first_name else None
+    for c in rows:
+        p_name = patient_names.get(c.patient_id) or None
         reason = "Emergency Red-Flag Override" if c.is_red_flag_override else "Urgent Acuity Triage"
         if c.redflag_category:
             reason += f" ({c.redflag_category.replace('_', ' ').title()})"
@@ -471,7 +505,7 @@ def get_doctor_priority_alerts(
             "isHighPriorityAlert": bool(c.is_high_priority),
             "isRedFlagOverride": bool(c.is_red_flag_override),
             "alertReason": reason,
-            "createdAt": str(c.created_at),
+            "createdAt": _iso_utc(c.created_at),
         })
 
     return alerts
@@ -508,7 +542,7 @@ def get_patient_notifications(
             "read": None,
             "readStatus": "unavailable",
             "relatedId": c.id,
-            "createdAt": str(c.delivered_at or c.doctor_reviewed_at or c.updated_at),
+            "createdAt": _iso_utc(c.delivered_at or c.doctor_reviewed_at or c.updated_at),
         })
 
     return notifs

@@ -14,10 +14,12 @@ ENV_FILE = Path(__file__).resolve().parents[3] / "backend" / ".env"
 
 class Settings(BaseSettings):
     # ── Database ─────────────────────────────────────────────────────────────
-    database_url: str = ""       # If provided in backend/.env, takes precedence
+    database_url: str = ""       # Read-only Synthea EHR + KB provenance DB (carepilot_v3)
+    consult_database_url: str = ""  # Live app consultations/appointments/users DB
     db_host: str = "localhost"
     db_port: int = 5432
     db_name: str = "carepilot_v3"
+    consult_db_name: str = "carepilot_consultations"
     db_user: str = "postgres"
     db_password: str = ""       # Must be set in backend/.env — never hardcode
 
@@ -98,6 +100,19 @@ class Settings(BaseSettings):
         return (
             f"postgresql+psycopg2://{self.db_user}:{self.db_password}"
             f"@{self.db_host}:{self.db_port}/{self.db_name}"
+        )
+
+    @property
+    def consult_db_url(self) -> str:
+        """Separate database URL for live portal consultations, replies, appointments, and users."""
+        if self.consult_database_url:
+            return self.consult_database_url
+        if self.database_url and "/" in self.database_url.rsplit(":", 1)[-1]:
+            base, _ = self.database_url.rsplit("/", 1)
+            return f"{base}/{self.consult_db_name}"
+        return (
+            f"postgresql+psycopg2://{self.db_user}:{self.db_password}"
+            f"@{self.db_host}:{self.db_port}/{self.consult_db_name}"
         )
 
 

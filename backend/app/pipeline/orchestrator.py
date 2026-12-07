@@ -144,14 +144,16 @@ def _run_clinical_stages(
     patient_id: str,
     query_text: str,
     db: Session,
+    ehr_db: Session | None = None,
     ablation_config: str = "full",
     edit_memory: bool = False,
     conversation_history: list[dict] | None = None,
 ) -> Consultation:
     """
     Execute B2 → B6 clinical RAG stages onto an existing Consultation row.
-    Shared by initial consultations and multi-turn follow-up refreshes.
+    `db` is the live consultations database; `ehr_db` is the read-only Synthea EHR DB.
     """
+    ehr_session = ehr_db or db
     # ── B2: Red-flag check ────────────────────────────────────────────────────
     try:
         redflag = evaluate_red_flags(query_text)
@@ -240,7 +242,7 @@ def _run_clinical_stages(
                 patient_id=patient_id,
                 normalized_concepts=resolved_concepts,
                 intent=consultation.intent,
-                db=db,
+                db=ehr_session,
                 secondary_intent=intent_result.get("secondary_intent"),
                 is_dual_intent=intent_result.get("is_dual_intent", False),
             )
@@ -297,7 +299,7 @@ def _run_clinical_stages(
 
     # ── B4: LLM draft generation ──────────────────────────────────────────────
     try:
-        patient_ctx = _get_patient_context(patient_id, db)
+        patient_ctx = _get_patient_context(patient_id, ehr_session)
     except Exception:
         consultation.ai_draft_json = None
         return _finalize_manual_required(consultation, "patient_context_failed", db)
@@ -386,6 +388,7 @@ def run_pipeline(
     edit_memory: bool = False,
     is_eval: bool = False,
     eval_run_id: int | None = None,
+    ehr_db: Session | None = None,
 ) -> Consultation:
     """
     Full B1→B6 pipeline orchestrator.
@@ -432,6 +435,7 @@ def run_pipeline(
         patient_id=patient_id,
         query_text=query_text,
         db=db,
+        ehr_db=ehr_db,
         ablation_config=ablation_config,
         edit_memory=edit_memory,
     )
@@ -442,6 +446,7 @@ def run_followup_pipeline(
     followup_text: str,
     conversation_history: list[dict],
     db: Session,
+    ehr_db: Session | None = None,
 ) -> Consultation:
     """
     Refresh RAG retrieval, draft generation, and NLI validation for a multi-turn
@@ -452,6 +457,7 @@ def run_followup_pipeline(
         patient_id=consultation.patient_id,
         query_text=followup_text,
         db=db,
+        ehr_db=ehr_db,
         ablation_config=consultation.ablation_arm or "full",
         edit_memory=bool(getattr(consultation, "edit_memory_used", False)),
         conversation_history=conversation_history,

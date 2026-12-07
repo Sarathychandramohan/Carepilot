@@ -3,12 +3,13 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { consultationApi, BackendConsultationDetail } from '../services/api/consultationApi';
 import { patientApi, PatientEhrData, PatientDocumentItem } from '../services/api/patientApi';
-import { appointmentApi, AppointmentRow, AppointmentStatus, AppointmentRecommendationPayload } from '../services/api/appointmentApi';
+import { appointmentApi, AppointmentRow, AppointmentStatus, AppointmentRecommendationPayload, AppointmentSuggestion } from '../services/api/appointmentApi';
 import { useAuthStore } from '../services/authStore';
 import { Dialog } from '@headlessui/react';
-import { ExternalLink, AlertCircle, FileText, CheckCircle2, ChevronLeft, Pencil, Sparkles, RotateCcw, ShieldAlert, Cpu, Clock, Download } from 'lucide-react';
+import { ExternalLink, AlertCircle, FileText, CheckCircle2, ChevronLeft, Pencil, Sparkles, RotateCcw, ShieldAlert, Cpu, Clock, Download, CalendarClock, Check } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { cn } from '../utils/cn';
+import { ConditionsPanel } from '../components/ConditionsPanel';
 
 const EDIT_CATEGORY_OPTIONS = [
   { id: 'factual_correction', label: 'Factual Correction (EHR/Lab)', weight: 2 },
@@ -79,9 +80,14 @@ export function ConsultationReviewPage() {
   const [appointmentError, setAppointmentError] = useState<string | null>(null);
   const [isApptDialogOpen, setIsApptDialogOpen] = useState(false);
   const [apptProposedAt, setApptProposedAt] = useState('');
+  const [aiSuggestedAt, setAiSuggestedAt] = useState<string | null>(null);
+  const [aiSuggestionMeta, setAiSuggestionMeta] = useState<AppointmentSuggestion | null>(null);
+  const [isLoadingSuggestion, setIsLoadingSuggestion] = useState(false);
   const [apptWindow, setApptWindow] = useState('');
   const [apptNote, setApptNote] = useState('');
   const [isApptSubmitting, setIsApptSubmitting] = useState(false);
+  const [isEditingApptTime, setIsEditingApptTime] = useState(false);
+  const [revisedApptAt, setRevisedApptAt] = useState('');
 
   useEffect(() => {
     const pid = backendConsultation?.patient_id;
@@ -217,25 +223,56 @@ export function ConsultationReviewPage() {
     !backendConsultation.is_red_flag_override &&
     backendConsultation.urgency_final !== 'urgent';
 
-  const apptHasAnyTimeInput = Boolean(apptProposedAt) || apptWindow.trim().length > 0;
+  const parseApiDate = (raw: string): Date => {
+    const normalized = /([zZ]|[+-]\d{2}:?\d{2})$/.test(raw) ? raw : `${raw}Z`;
+    return new Date(normalized);
+  };
 
-  const openAppointmentDialog = () => {
+  const toLocalDatetimeInput = (date: Date): string => {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  };
+
+  const apptHasAnyTimeInput = Boolean(apptProposedAt) || apptWindow.trim().length > 0;
+  const minNowLocal = toLocalDatetimeInput(new Date());
+
+  const openAppointmentDialog = async () => {
     setApptProposedAt('');
+    setAiSuggestedAt(null);
+    setAiSuggestionMeta(null);
     setApptWindow('');
     setApptNote('');
     setIsApptDialogOpen(true);
+    if (!backendConsultation) return;
+    setIsLoadingSuggestion(true);
+    try {
+      const suggestion = await appointmentApi.getSuggestion(backendConsultation.id);
+      setAiSuggestionMeta(suggestion);
+      setAiSuggestedAt(suggestion.suggested_start_at);
+      setApptProposedAt(toLocalDatetimeInput(parseApiDate(suggestion.suggested_start_at)));
+      setApptWindow(suggestion.follow_up_window);
+    } catch {
+      // Clinician can still enter date/window manually if suggestion is unavailable
+    } finally {
+      setIsLoadingSuggestion(false);
+    }
   };
 
   const handleCreateAppointment = async () => {
     if (isApptSubmitting) return;
     const window = apptWindow.trim();
     if (!apptProposedAt && !window) return;
+    if (apptProposedAt && new Date(apptProposedAt).getTime() < Date.now() - 5 * 60 * 1000) {
+      toast.error('Please select a current or future appointment date/time.');
+      return;
+    }
     setIsApptSubmitting(true);
     try {
       // datetime-local gives the viewer's wall-clock time; toISOString sends
       // the absolute instant (backend TIMESTAMPTZ) — no timezone is invented.
       const payload: AppointmentRecommendationPayload = {};
       if (apptProposedAt) payload.proposed_start_at = new Date(apptProposedAt).toISOString();
+      if (aiSuggestedAt) payload.ai_suggested_start_at = aiSuggestedAt;
       if (window) payload.follow_up_window = window;
       if (apptNote.trim()) payload.recommendation_note = apptNote.trim();
       const created = await appointmentApi.recommendForConsultation(backendConsultation!.id, payload);
@@ -247,6 +284,45 @@ export function ConsultationReviewPage() {
     } catch (err) {
       // 409 (duplicate) / 409 (guard) / 403 keep the honest backend message.
       toast.error(err instanceof Error ? err.message : 'The recommendation was not saved');
+    } finally {
+      setIsApptSubmitting(false);
+    }
+  };
+
+  const handleAcceptPatientSuggestedDate = async () => {
+    if (!appointment || isApptSubmitting) return;
+    setIsApptSubmitting(true);
+    try {
+      const updated = await appointmentApi.revise(appointment.appointment_id, {
+        accept_patient_suggestion: true,
+      });
+      setAppointment(updated);
+      setIsEditingApptTime(false);
+      toast.success('Patient suggested date accepted & confirmed');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not accept patient date');
+    } finally {
+      setIsApptSubmitting(false);
+    }
+  };
+
+  const handleReviseAppointmentTime = async () => {
+    if (!appointment || !revisedApptAt || isApptSubmitting) return;
+    if (new Date(revisedApptAt).getTime() < Date.now() - 5 * 60 * 1000) {
+      toast.error('Please pick a current or future date/time.');
+      return;
+    }
+    setIsApptSubmitting(true);
+    try {
+      const updated = await appointmentApi.revise(appointment.appointment_id, {
+        proposed_start_at: new Date(revisedApptAt).toISOString(),
+      });
+      setAppointment(updated);
+      setIsEditingApptTime(false);
+      setRevisedApptAt('');
+      toast.success('Appointment time updated for patient confirmation');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Time revision was not saved');
     } finally {
       setIsApptSubmitting(false);
     }
@@ -418,7 +494,7 @@ export function ConsultationReviewPage() {
       </div>
 
       {/* 3-Column Layout */}
-      <div className="flex-1 grid grid-cols-[280px_1fr_360px] overflow-hidden">
+      <div className="flex-1 grid grid-cols-[330px_1fr_360px] overflow-hidden">
         
         {/* Column 1: Patient Context */}
         <div className="bg-white border-r border-border-subtle overflow-y-auto p-5">
@@ -433,13 +509,7 @@ export function ConsultationReviewPage() {
           </div>
 
           <div className="mb-6">
-            <h3 className="text-sm font-semibold text-text-muted uppercase mb-2">Conditions</h3>
-            <ul className="space-y-1">
-              {effectivePatient.conditions.map(c => (
-                <li key={c.id} className="text-sm text-text-navy bg-gray-50 px-2 py-1 rounded">{c.description}</li>
-              ))}
-              {effectivePatient.conditions.length === 0 && <li className="text-xs text-text-muted">No condition records returned; not a negative finding.</li>}
-            </ul>
+            <ConditionsPanel conditions={effectivePatient.conditions} compact />
           </div>
 
           <div className="mb-6">
@@ -840,7 +910,82 @@ export function ConsultationReviewPage() {
                         {APPOINTMENT_STATUS_CHIP[appointment.status].label}
                       </span>
                     </div>
-                    <p className="text-sm text-text-navy">{formatAppointmentTime(appointment)}</p>
+                    <p className="text-sm text-text-navy font-medium">{formatAppointmentTime(appointment)}</p>
+                    {appointment.ai_suggested_start_at && (
+                      <p className="text-[11px] text-primary flex items-center gap-1">
+                        <Sparkles className="w-3 h-3" />
+                        AI suggested slot:{' '}
+                        {parseApiDate(appointment.ai_suggested_start_at).toLocaleString([], {
+                          dateStyle: 'medium',
+                          timeStyle: 'short',
+                        })}
+                      </p>
+                    )}
+                    {appointment.patient_suggested_start_at && (
+                      <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 space-y-2">
+                        <p className="text-xs font-bold text-amber-900 flex items-center gap-1">
+                          <CalendarClock className="w-3.5 h-3.5" />
+                          Patient suggested:{' '}
+                          {parseApiDate(appointment.patient_suggested_start_at).toLocaleString([], {
+                            dateStyle: 'medium',
+                            timeStyle: 'short',
+                          })}
+                        </p>
+                        {appointment.status === 'recommended' && (
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isApptSubmitting}
+                              onClick={() => void handleAcceptPatientSuggestedDate()}
+                              className="px-2.5 py-1 bg-emerald-600 text-white rounded text-[11px] font-semibold hover:bg-emerald-700 flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <Check className="w-3 h-3" /> Accept Patient Date
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isApptSubmitting}
+                              onClick={() => {
+                                setIsEditingApptTime(true);
+                                const seed = appointment.patient_suggested_start_at || appointment.proposed_start_at;
+                                setRevisedApptAt(seed ? toLocalDatetimeInput(parseApiDate(seed)) : minNowLocal);
+                              }}
+                              className="px-2.5 py-1 bg-white border border-amber-300 text-amber-900 rounded text-[11px] font-semibold hover:bg-amber-100"
+                            >
+                              Edit Time
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {isEditingApptTime && (
+                      <div className="p-2.5 rounded-lg bg-slate-50 border border-border-subtle space-y-2">
+                        <label className="block text-[11px] font-semibold text-text-navy">Revise appointment time</label>
+                        <input
+                          type="datetime-local"
+                          min={minNowLocal}
+                          value={revisedApptAt}
+                          onChange={(e) => setRevisedApptAt(e.target.value)}
+                          className="w-full border border-border-subtle rounded px-2 py-1 text-xs text-black bg-white"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            disabled={!revisedApptAt || isApptSubmitting}
+                            onClick={() => void handleReviseAppointmentTime()}
+                            className="px-2.5 py-1 bg-primary text-white rounded text-[11px] font-semibold hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            Save Time
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsEditingApptTime(false)}
+                            className="px-2 py-1 text-[11px] text-text-muted hover:text-text-navy"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {appointment.recommendation_note && (
                       <p className="text-xs text-text-muted">Reason: {appointment.recommendation_note}</p>
                     )}
@@ -848,19 +993,37 @@ export function ConsultationReviewPage() {
                       <p className="text-xs text-text-muted italic">Patient note: {appointment.patient_response_note}</p>
                     )}
                     <p className="text-[11px] text-text-muted">
-                      Recommended {new Date(appointment.recommended_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                      Recommended {parseApiDate(appointment.recommended_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
                       {appointment.patient_responded_at
-                        ? ` · patient responded ${new Date(appointment.patient_responded_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`
+                        ? ` · patient responded ${parseApiDate(appointment.patient_responded_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`
                         : ''}
                     </p>
                     {(appointment.status === 'recommended' || appointment.status === 'patient_confirmed') && (
-                      <button
-                        onClick={() => void handleCancelAppointment()}
-                        disabled={isApptSubmitting}
-                        className="px-3 py-2 text-urgent border border-urgent rounded-md text-xs font-semibold hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        Cancel recommendation
-                      </button>
+                      <div className="flex flex-wrap gap-2">
+                        {appointment.status === 'recommended' && !isEditingApptTime && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsEditingApptTime(true);
+                              setRevisedApptAt(
+                                appointment.proposed_start_at
+                                  ? toLocalDatetimeInput(parseApiDate(appointment.proposed_start_at))
+                                  : minNowLocal,
+                              );
+                            }}
+                            className="px-3 py-1.5 text-primary border border-primary/40 rounded-md text-xs font-semibold hover:bg-blue-50"
+                          >
+                            Edit time
+                          </button>
+                        )}
+                        <button
+                          onClick={() => void handleCancelAppointment()}
+                          disabled={isApptSubmitting}
+                          className="px-3 py-1.5 text-urgent border border-urgent rounded-md text-xs font-semibold hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          Cancel recommendation
+                        </button>
+                      </div>
                     )}
                   </div>
                 )}
@@ -1024,10 +1187,27 @@ export function ConsultationReviewPage() {
             </p>
 
             <div className="space-y-4 mb-4">
+              {isLoadingSuggestion && (
+                <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-xs text-primary flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 animate-pulse shrink-0" />
+                  Finding next available weekday slot synced with your schedule…
+                </div>
+              )}
+              {aiSuggestionMeta && !isLoadingSuggestion && (
+                <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-xs text-text-navy space-y-1">
+                  <div className="font-bold text-primary flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    AI Next Available Date Pre-Filled
+                  </div>
+                  <p className="text-[11px] text-text-muted">{aiSuggestionMeta.rationale}</p>
+                  <p className="text-[11px] text-text-muted">Edit the date/time below to match your availability.</p>
+                </div>
+              )}
               <div>
-                <label className="block text-sm font-medium text-text-navy mb-1">Proposed date &amp; time (optional)</label>
+                <label className="block text-sm font-medium text-text-navy mb-1">Proposed date &amp; time (clinician editable)</label>
                 <input
                   type="datetime-local"
+                  min={minNowLocal}
                   value={apptProposedAt}
                   onChange={e => setApptProposedAt(e.target.value)}
                   className="w-full border border-border-subtle rounded-md py-2 px-3 text-sm text-black focus:border-primary focus:ring-primary"

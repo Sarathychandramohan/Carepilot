@@ -14,14 +14,14 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.auth import Principal, require_clinician
 from backend.app.db.models_v3 import KBDocument, KBSnapshot
-from backend.app.db.session import get_db
+from backend.app.db.session import get_ehr_db
 
 router = APIRouter(prefix="/api/kb", tags=["Medical Knowledge Base Citations"])
 
 
 @router.get("/stats", response_model=dict)
 def get_kb_stats(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_ehr_db),
     _principal: Principal = Depends(require_clinician),
 ) -> dict:
     """Return active KB snapshot metadata and per-source citation counts."""
@@ -49,7 +49,7 @@ def list_kb_documents(
     source: Optional[str] = Query(None, description="Filter by source_name"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_ehr_db),
     _principal: Principal = Depends(require_clinician),
 ) -> list[dict]:
     """List curated medical KB documents and citation metadata."""
@@ -88,7 +88,7 @@ def list_kb_documents(
 @router.get("/documents/{doc_id}", response_model=dict)
 def get_kb_document(
     doc_id: str,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_ehr_db),
     _principal: Principal = Depends(require_clinician),
 ) -> dict:
     """Retrieve full provenance for one curated KB document."""

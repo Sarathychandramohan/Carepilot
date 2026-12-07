@@ -16,7 +16,7 @@ from sqlalchemy import case, func, text
 from sqlalchemy.orm import Session
 
 from backend.app.db.models_v3 import Consultation, ConsultationReply, Patient
-from backend.app.db.session import get_db
+from backend.app.db.session import get_db, get_ehr_db
 from backend.app.core.auth import Principal, require_clinician
 
 router = APIRouter(prefix="/api/queue", tags=["Pillar B — Doctor Queue"])
@@ -33,6 +33,7 @@ async def get_queue(
         "awaiting_doctor",
         description="Thread status filter: awaiting_doctor | approved | delivered | rejected | all",
     ),
+    ehr_db: Session = Depends(get_ehr_db),
 ) -> list[dict]:
     """
     Returns clinical consultations filtered by status (default: awaiting_doctor).
@@ -80,9 +81,10 @@ async def get_queue(
     consult_ids = [r.id for r in rows]
     patient_name_map = {}
     reply_count_map: dict[str, int] = {}
+    ehr_session = ehr_db if isinstance(ehr_db, Session) else db
     if patient_ids:
         try:
-            p_rows = db.query(Patient).filter(Patient.id.in_(patient_ids)).all()
+            p_rows = ehr_session.query(Patient).filter(Patient.id.in_(patient_ids)).all()
             patient_name_map = {
                 p.id: f"{p.first_name} {p.last_name}".strip()
                 for p in p_rows if getattr(p, "id", None)

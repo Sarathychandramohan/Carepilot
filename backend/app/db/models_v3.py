@@ -616,6 +616,8 @@ class Appointment(Base):
 
     # D1: timezone-aware proposal time (TIMESTAMPTZ in PostgreSQL)
     proposed_start_at   = Column(DateTime(timezone=True), nullable=True)
+    ai_suggested_start_at = Column(DateTime(timezone=True), nullable=True)
+    patient_suggested_start_at = Column(DateTime(timezone=True), nullable=True)
     follow_up_window    = Column(String(100), nullable=True)    # clinician text; never displayed as a date/time
     status              = Column(String(30), nullable=False, default="recommended",
                                  server_default="recommended")
