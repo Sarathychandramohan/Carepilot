@@ -65,6 +65,8 @@ export function ConsultationReviewPage() {
   const [selectedCategories, setSelectedCategories] = useState<Record<string, boolean>>({ no_change: true });
   const [patientEhr, setPatientEhr] = useState<PatientEhrData | null>(null);
   const [patientDocs, setPatientDocs] = useState<PatientDocumentItem[]>([]);
+  const [claimJudgments, setClaimJudgments] = useState<Record<number, 'supported' | 'partially_supported' | 'unsupported'>>({});
+  const [openedSources, setOpenedSources] = useState<string[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -280,11 +282,17 @@ export function ConsultationReviewPage() {
 
       let savedReview;
       try {
+        const claimSupportPayload = Object.entries(claimJudgments).map(([idx, judgment]) => ({
+          sentence_index: Number(idx),
+          judgment,
+        }));
         savedReview = await consultationApi.submitReview(id!, {
           doctor_action: isEdited ? 'edited' : 'approved',
           final_response: draftContent,
           edit_categories: catsPayload,
           doctor_review_seconds: durationSeconds,
+          opened_sources: openedSources,
+          claim_support_judgments: claimSupportPayload.length > 0 ? claimSupportPayload : undefined,
         });
       } catch (apiErr) {
         toast.error(apiErr instanceof Error ? apiErr.message : 'Review was not saved');
@@ -621,26 +629,72 @@ export function ConsultationReviewPage() {
                     <span className="font-mono text-text-navy font-semibold">{backendConsultation.citation_entailment_score.toFixed(3)}</span>
                   </div>
                 )}
+                {(Object.keys(claimJudgments).length > 0 || backendConsultation.claim_support_score != null) && (
+                  <div className="flex justify-between items-center text-text-muted">
+                    <span>Reviewer Claim Support (RQ2)</span>
+                    <span className="font-mono text-success font-semibold">
+                      {Object.keys(claimJudgments).length > 0
+                        ? `${Math.round((Object.values(claimJudgments).filter(j => j === 'supported').length / Object.keys(claimJudgments).length) * 100)}%`
+                        : `${Math.round((backendConsultation.claim_support_score ?? 0) * 100)}%`}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
             {backendConsultation.faithfulness_details?.per_sentence && backendConsultation.faithfulness_details.per_sentence.length > 0 && (
               <div className="mb-3 border border-border-subtle rounded-lg p-2.5 bg-white">
-                <div className="text-[11px] font-bold text-text-muted uppercase mb-2">Per-Sentence Evidence Audit</div>
-                <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                  {backendConsultation.faithfulness_details.per_sentence.map((sent, idx) => (
-                    <div key={idx} className="text-[11px] p-1.5 rounded bg-gray-50 border border-border-subtle">
-                      <div className="flex items-center justify-between gap-2 mb-0.5">
-                        <span className={`font-semibold ${sent.valid_citation ? 'text-success' : 'text-urgent'}`}>
-                          S{idx + 1}: {sent.valid_citation ? 'Cited' : 'Missing/Outlier'}
-                        </span>
-                        <span className="font-mono text-[10px] text-text-muted">
-                          entail={sent.entailment_score ?? '—'} · contra={sent.contradiction_score ?? '—'}
-                        </span>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-bold text-text-muted uppercase">Per-Sentence Evidence &amp; Claim Support</span>
+                  <span className="text-[10px] text-text-muted">RQ2 Rubric</span>
+                </div>
+                <div className="space-y-2 max-h-48 overflow-y-auto">
+                  {backendConsultation.faithfulness_details.per_sentence.map((sent, idx) => {
+                    const existingSaved = backendConsultation.claim_support_json?.find(c => c.sentence_index === idx)?.judgment;
+                    const activeJudgment = claimJudgments[idx] ?? existingSaved;
+                    return (
+                      <div key={idx} className="text-[11px] p-2 rounded bg-gray-50 border border-border-subtle space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`font-semibold ${sent.valid_citation ? 'text-success' : 'text-urgent'}`}>
+                            S{idx + 1}: {sent.valid_citation ? 'Cited' : 'Missing/Outlier'}
+                          </span>
+                          <span className="font-mono text-[10px] text-text-muted">
+                            entail={sent.entailment_score ?? '—'} · contra={sent.contradiction_score ?? '—'}
+                          </span>
+                        </div>
+                        <p className="text-text-navy line-clamp-2">{sent.text}</p>
+                        {sent.cited_ids && sent.cited_ids.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {sent.cited_ids.map(cid => (
+                              <span key={cid} className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-blue-50 text-primary border border-blue-200">
+                                {cid}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-1 pt-0.5">
+                          {(['supported', 'partially_supported', 'unsupported'] as const).map(opt => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => setClaimJudgments(prev => ({ ...prev, [idx]: opt }))}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border transition-colors ${
+                                activeJudgment === opt
+                                  ? opt === 'supported'
+                                    ? 'bg-success text-white border-success'
+                                    : opt === 'partially_supported'
+                                      ? 'bg-warning text-white border-warning'
+                                      : 'bg-urgent text-white border-urgent'
+                                  : 'bg-white text-text-muted border-border-subtle hover:border-primary'
+                              }`}
+                            >
+                              {opt === 'supported' ? 'Supported' : opt === 'partially_supported' ? 'Partial' : 'Unsupported'}
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                      <p className="text-text-navy line-clamp-2">{sent.text}</p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -711,16 +765,40 @@ export function ConsultationReviewPage() {
             )}
 
             <div className="mt-4 pt-4 border-t border-border-subtle">
-              <h3 className="text-xs font-bold text-text-muted uppercase tracking-wider mb-3">Sources & Citations</h3>
-              <div className="space-y-2">
-                {(effectiveConsultation.aiDraft?.citations || []).map(cit => (
-                  <a key={cit.id} href={cit.url || '#'} target="_blank" rel="noreferrer" className="block p-3 border border-border-subtle rounded-lg hover:border-primary transition-colors bg-gray-50/50">
-                    <div className="flex justify-between items-center mb-1">
-                      <span className="text-xs font-bold text-text-navy truncate">{cit.title}</span>
-                      <ExternalLink className="w-3.5 h-3.5 text-text-muted" />
+              <h3 className="text-xs font-bold text-text-muted uppercase tracking-wider mb-3">
+                Sources &amp; Citations ({(backendConsultation.kb_chunks || []).length})
+              </h3>
+              <div className="space-y-2.5">
+                {(backendConsultation.kb_chunks || []).length === 0 && (
+                  <p className="text-xs text-text-muted">No knowledge-base citations attached to this consultation.</p>
+                )}
+                {(backendConsultation.kb_chunks || []).map(cit => (
+                  <div key={cit.chunk_id} className="p-3 border border-border-subtle rounded-lg bg-gray-50/70 space-y-1.5">
+                    <div className="flex justify-between items-start gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-text-navy truncate">{cit.title || cit.doc_id}</div>
+                        <div className="text-[10px] font-mono text-primary truncate">{cit.chunk_id}</div>
+                      </div>
+                      {cit.source_url && (
+                        <a
+                          href={cit.source_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={() => setOpenedSources(prev => prev.includes(cit.chunk_id) ? prev : [...prev, cit.chunk_id])}
+                          className="text-primary hover:underline text-[11px] font-semibold flex items-center shrink-0"
+                        >
+                          Open <ExternalLink className="w-3 h-3 ml-1" />
+                        </a>
+                      )}
                     </div>
-                    <span className="text-[11px] text-primary font-medium">{cit.source}</span>
-                  </a>
+                    <p className="text-[11px] text-text-navy leading-relaxed line-clamp-3 bg-white p-2 rounded border border-border-subtle">
+                      {cit.text}
+                    </p>
+                    <div className="flex items-center justify-between text-[10px] text-text-muted">
+                      <span>{cit.source_name}{cit.license ? ` · ${cit.license}` : ''}</span>
+                      {cit.sha256 && <span className="font-mono">sha256:{cit.sha256.slice(0, 8)}</span>}
+                    </div>
+                  </div>
                 ))}
               </div>
             </div>

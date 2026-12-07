@@ -48,6 +48,12 @@ export interface QueueStatsResponse {
   by_ablation_arm: Record<string, number>;
 }
 
+export interface ClaimSupportJudgment {
+  sentence_index: number;
+  judgment: 'supported' | 'partially_supported' | 'unsupported';
+  note?: string | null;
+}
+
 export interface DoctorReviewPayload {
   doctor_action: 'approved' | 'edited' | 'rejected';
   final_response?: string;
@@ -55,6 +61,7 @@ export interface DoctorReviewPayload {
   edit_categories?: Record<string, number>;
   doctor_review_seconds?: number;
   opened_sources?: string[];
+  claim_support_judgments?: ClaimSupportJudgment[];
 }
 
 export interface DoctorReviewResponse {
@@ -70,6 +77,8 @@ export interface DoctorReviewResponse {
   edr_word?: number;
   doctor_reviewed_at: string;
   approval_version?: number;
+  claim_support_score?: number | null;
+  claim_support_json?: ClaimSupportJudgment[] | null;
 }
 
 export interface BackendConsultationDetail {
@@ -90,7 +99,18 @@ export interface BackendConsultationDetail {
     generation_latency_ms?: number;
   } | null;
   ehr_chunks?: Array<{ stable_eid: string; source_type: string; label: string; display_value: string; date_str: string; is_outlier: boolean }>;
-  kb_chunks?: Array<{ chunk_id: string; doc_id: string; source_name: string; source_url: string; title: string; text: string }>;
+  kb_chunks?: Array<{
+    chunk_id: string;
+    doc_id: string;
+    source_name: string;
+    source_url: string;
+    title: string;
+    text: string;
+    license?: string;
+    sha256?: string;
+    topic?: string;
+    retrieved_at?: string;
+  }>;
   patient_ehr_mismatch_flag?: boolean;
   missing_context_flag?: boolean;
   skip_reason?: string;
@@ -106,6 +126,8 @@ export interface BackendConsultationDetail {
   };
   faithfulness_score?: number;
   citation_entailment_score?: number;
+  claim_support_json?: ClaimSupportJudgment[] | null;
+  claim_support_score?: number | null;
   ablation_arm?: string;
   llm_model?: string;
   generation_latency_ms?: number;

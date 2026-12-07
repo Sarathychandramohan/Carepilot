@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 import datetime
 
-from backend.app.db.models_v3 import Consultation, Patient
+from backend.app.db.models_v3 import Consultation, KBDocument, Patient
 from backend.app.db.session import get_db
 from backend.app.core.auth import Principal, require_clinician, require_patient
 from backend.app.core.rate_limit import rate_limit
@@ -90,6 +90,10 @@ class DoctorReviewRequest(BaseModel):
     )
     doctor_review_seconds: Optional[int] = Field(None, description="Duration of review in seconds")
     opened_sources: Optional[list[str]] = Field(default_factory=list, description="List of source IDs opened")
+    claim_support_judgments: Optional[list[dict]] = Field(
+        default=None,
+        description="Optional per-sentence clinician claim support rubric tags (supported|partially_supported|unsupported)",
+    )
 
 
 class DoctorReviewResponse(BaseModel):
@@ -105,6 +109,8 @@ class DoctorReviewResponse(BaseModel):
     edr_word: Optional[float]
     doctor_reviewed_at: str
     approval_version: int = 1
+    claim_support_score: Optional[float] = None
+    claim_support_json: Optional[list[dict]] = None
 
 
 class DeliveryResponse(BaseModel):
@@ -221,6 +227,28 @@ async def get_consultation(
     if not row:
         raise HTTPException(status_code=404, detail="Consultation not found")
 
+    kb_chunks = list(row.kb_chunks_json or [])
+    doc_ids = list({c.get("doc_id") for c in kb_chunks if isinstance(c, dict) and c.get("doc_id")})
+    if doc_ids:
+        try:
+            kb_docs = {
+                d.doc_id: d
+                for d in db.query(KBDocument).filter(KBDocument.doc_id.in_(doc_ids)).all()
+            }
+            enriched = []
+            for chunk in kb_chunks:
+                c = dict(chunk)
+                meta = kb_docs.get(c.get("doc_id", ""))
+                if meta:
+                    c.setdefault("license", meta.license)
+                    c.setdefault("sha256", meta.sha256)
+                    c.setdefault("topic", meta.topic)
+                    c.setdefault("retrieved_at", str(meta.retrieved_at))
+                enriched.append(c)
+            kb_chunks = enriched
+        except Exception:
+            pass
+
     return {
         "id": row.id,
         "patient_id": row.patient_id,
@@ -233,13 +261,15 @@ async def get_consultation(
         "is_red_flag_override": row.is_red_flag_override,
         "ai_draft": row.ai_draft_json,
         "ehr_chunks": row.ehr_chunks_json or [],
-        "kb_chunks": row.kb_chunks_json or [],
+        "kb_chunks": kb_chunks,
         "patient_ehr_mismatch_flag": row.patient_ehr_mismatch_flag,
         "missing_context_flag": row.missing_context_flag,
         "skip_reason": row.skip_reason,
         "faithfulness_details": row.faithfulness_details,
         "faithfulness_score": row.faithfulness_score,
         "citation_entailment_score": row.citation_entailment_score,
+        "claim_support_json": getattr(row, "claim_support_json", None),
+        "claim_support_score": getattr(row, "claim_support_score", None),
         "ablation_arm": row.ablation_arm,
         "llm_model": row.llm_model,
         "generation_latency_ms": row.generation_latency_ms,
@@ -362,6 +392,24 @@ async def submit_doctor_review(
         _content_hash(final_response) if canonical_action != "rejected" and final_response else None
     )
 
+    if req.claim_support_judgments:
+        allowed_judgments = {"supported", "partially_supported", "unsupported"}
+        cleaned_judgments = []
+        for item in req.claim_support_judgments:
+            if not isinstance(item, dict):
+                continue
+            j = str(item.get("judgment", "")).strip().lower()
+            if j in allowed_judgments:
+                cleaned_judgments.append({
+                    "sentence_index": int(item.get("sentence_index", len(cleaned_judgments))),
+                    "judgment": j,
+                    "note": str(item.get("note", "")).strip() or None,
+                })
+        if cleaned_judgments:
+            row.claim_support_json = cleaned_judgments
+            supported_count = sum(1 for item in cleaned_judgments if item["judgment"] == "supported")
+            row.claim_support_score = round(supported_count / len(cleaned_judgments), 4)
+
     db.commit()
     db.refresh(row)
 
@@ -378,6 +426,8 @@ async def submit_doctor_review(
         edr_word=row.edr_word,
         doctor_reviewed_at=str(row.doctor_reviewed_at),
         approval_version=int(getattr(row, "approval_version", 1) or 1),
+        claim_support_score=getattr(row, "claim_support_score", None),
+        claim_support_json=getattr(row, "claim_support_json", None),
     )
 
 

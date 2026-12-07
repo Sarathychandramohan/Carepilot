@@ -354,3 +354,71 @@ def test_approval_version_invalidation_and_queue_status_filter():
         db.query(Consultation).filter(Consultation.id == cid).delete()
         db.commit()
         db.close()
+
+
+def test_kb_citations_and_claim_support_review():
+    client = TestClient(app)
+    db = SessionLocal()
+    cid = str(uuid.uuid4())
+    pat_id = "000cb105-0f6a-e089-2701-7fa5fdf7ec03"
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    doc_headers = {"Authorization": f"Bearer {create_access_token(1001)}"}
+    pat_headers = {"Authorization": f"Bearer {create_access_token(1002)}"}
+
+    try:
+        # Patients cannot query clinician KB catalog directly
+        assert client.get("/api/kb/stats", headers=pat_headers).status_code == 403
+        stats = client.get("/api/kb/stats", headers=doc_headers)
+        assert stats.status_code == 200
+        assert stats.json()["total_documents"] >= 1045
+
+        docs = client.get("/api/kb/documents", params={"search": "Hemoglobin", "limit": 5}, headers=doc_headers)
+        assert docs.status_code == 200
+        assert len(docs.json()) >= 1
+        assert docs.json()[0]["sha256"]
+
+        db.add(
+            Consultation(
+                id=cid,
+                patient_id=pat_id,
+                query_text="Claim support test query",
+                thread_status="awaiting_doctor",
+                validation_status="passed",
+                faithfulness_score=1.0,
+                ai_draft_json={
+                    "sentences": [
+                        {"text": "Sentence 1.", "citations": ["kb:KB-B01:chunk0000"]},
+                        {"text": "Sentence 2.", "citations": ["kb:KB-B01:chunk0000"]},
+                    ]
+                },
+                kb_chunks_json=[{"chunk_id": "kb:KB-B01:chunk0000", "doc_id": "KB-B01", "source_name": "MedlinePlus", "source_url": "https://medlineplus.gov/lab-tests/hemoglobin-test/", "title": "Hemoglobin Test", "text": "Hemoglobin test details."}],
+                is_eval=True,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.commit()
+
+        detail = client.get(f"/api/consult/{cid}", headers=doc_headers)
+        assert detail.status_code == 200
+        assert detail.json()["kb_chunks"][0]["license"] == "US Public Domain"
+
+        rev = client.post(
+            f"/api/consult/{cid}/review",
+            json={
+                "doctor_action": "approved",
+                "final_response": "Sentence 1. Sentence 2.",
+                "claim_support_judgments": [
+                    {"sentence_index": 0, "judgment": "supported"},
+                    {"sentence_index": 1, "judgment": "partially_supported"},
+                ],
+            },
+            headers=doc_headers,
+        )
+        assert rev.status_code == 200
+        assert rev.json()["claim_support_score"] == 0.5
+        assert len(rev.json()["claim_support_json"]) == 2
+    finally:
+        db.query(Consultation).filter(Consultation.id == cid).delete()
+        db.commit()
+        db.close()

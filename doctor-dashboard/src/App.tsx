@@ -11,6 +11,7 @@ import { AppointmentsPage } from './pages/AppointmentsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { KnowledgeBasePage } from './pages/KnowledgeBasePage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useAuthStore } from './services/authStore';
 
@@ -38,6 +39,7 @@ function App() {
             <Route path="patients" element={<PatientsPage />} />
             <Route path="patients/:id" element={<PatientWorkspacePage />} />
             <Route path="appointments" element={<AppointmentsPage />} />
+            <Route path="kb" element={<KnowledgeBasePage />} />
             <Route path="analytics" element={<AnalyticsPage />} />
             <Route path="notifications" element={<NotificationsPage />} />
             <Route path="settings" element={<SettingsPage />} />

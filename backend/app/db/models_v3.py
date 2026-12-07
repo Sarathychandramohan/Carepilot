@@ -528,6 +528,8 @@ class Consultation(Base):
     delivered_at = Column(DateTime, nullable=True)
     approval_version = Column(Integer, default=1, server_default="1", nullable=False)
     approved_content_hash = Column(String(64), nullable=True)
+    claim_support_json = Column(JSON, nullable=True)
+    claim_support_score = Column(Float, nullable=True)
 
     # Timestamps
     created_at = Column(DateTime, default=_utcnow_naive)

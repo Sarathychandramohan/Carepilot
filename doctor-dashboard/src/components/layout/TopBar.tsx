@@ -10,6 +10,7 @@ const ROUTE_TITLES: Array<[string, string]> = [
   ['/patients/', 'Patient Longitudinal EHR Workspace'],
   ['/patients', 'Patient Directory'],
   ['/appointments', 'Follow-up Recommendations'],
+  ['/kb', 'Medical Knowledge Base & Citations'],
   ['/analytics', 'Operational & Evaluation Analytics'],
   ['/notifications', 'Priority Clinical Alerts'],
   ['/settings', 'Clinician Account Settings'],

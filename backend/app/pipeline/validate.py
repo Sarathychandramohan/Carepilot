@@ -154,13 +154,14 @@ def validate_draft(
             if not citation_lookup[cid].get("is_outlier", False)
         ]
         if non_outlier_ids:
-            premise = " ".join(citation_lookup[cid]["text"] for cid in non_outlier_ids)
+            # Evaluate each cited passage individually so multi-chunk citations
+            # are not truncated by the 512-token NLI window; take best entailment
+            # and worst-case contradiction across all cited passages.
+            pairs = [(citation_lookup[cid]["text"], sent.text) for cid in non_outlier_ids]
             # DeBERTa label order: [contradiction=0, entailment=1, neutral=2]
-            scores = nli_model.predict(
-                [(premise, sent.text)], apply_softmax=True
-            )
-            contradiction_score = float(scores[0][0])
-            entailment_score = float(scores[0][1])
+            scores = nli_model.predict(pairs, apply_softmax=True)
+            contradiction_score = float(max(row[0] for row in scores))
+            entailment_score = float(max(row[1] for row in scores))
         else:
             # No non-outlier citations → treat entailment as 0
             contradiction_score = 0.0
