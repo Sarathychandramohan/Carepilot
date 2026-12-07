@@ -1,6 +1,8 @@
 import datetime
+import json
 import urllib.request
 import uuid
+from pathlib import Path
 from fastapi import FastAPI, HTTPException, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
 from typing import Optional
@@ -8,10 +10,11 @@ from typing import Optional
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from backend.app.db.session import get_db
-from backend.app.db.models_v3 import LabResult, Consultation, ConsultationReply, Patient
+from backend.app.db.models_v3 import LabResult, Consultation, ConsultationReply, Patient, User
 from backend.app.core.settings import settings
 from backend.app.core.llm import DEFAULT_OLLAMA_URL
 from backend.app.pipeline.redflag import evaluate_red_flags
+from backend.app.pipeline.orchestrator import run_followup_pipeline
 from backend.app.core.auth import (
     Principal,
     authorize_patient,
@@ -68,17 +71,34 @@ def health_check(db: Session = Depends(get_db)) -> dict:
         db_ok = False
 
     llm_reachable = False
+    llm_model = None
     try:
-        with urllib.request.urlopen(f"{DEFAULT_OLLAMA_URL}/api/tags", timeout=1):
+        with urllib.request.urlopen(f"{DEFAULT_OLLAMA_URL}/api/tags", timeout=1) as resp:
+            tags = json.loads(resp.read().decode("utf-8"))
+            models = [m.get("name") for m in tags.get("models", []) if m.get("name")]
+            llm_model = models[0] if models else None
             llm_reachable = True
     except Exception:
         llm_reachable = False
+
+    project_root = Path(__file__).resolve().parents[2]
+    bm25_path = Path(settings.bm25_index_path)
+    if not bm25_path.is_absolute():
+        bm25_path = project_root / bm25_path
+    kb_index_ready = bm25_path.exists() and (project_root / "rag_knowledge" / "chroma_db").is_dir()
+    classifiers_ready = (
+        (project_root / "backend" / "models" / "intent_classifier.pkl").exists()
+        and (project_root / "backend" / "models" / "urgency_classifier.pkl").exists()
+    )
 
     return {
         "status": "ok" if db_ok else "degraded",
         "database_connected": db_ok,
         "kb_retrieval_enabled": settings.kb_retrieval_enabled,
+        "kb_index_ready": kb_index_ready,
+        "classifiers_ready": classifiers_ready,
         "llm_reachable": llm_reachable,
+        "llm_model": llm_model,
         "version": "2.0.0",
     }
 
@@ -179,24 +199,33 @@ def post_thread_reply(
     redflag = evaluate_red_flags(cleaned)
     now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
-    # Preserve the previous clinician-delivered response in consultation_replies
+    # Preserve the previous clinician response in consultation_replies
     # before reopening the consultation for the new follow-up turn.
-    if consultation.final_response and consultation.thread_status == "delivered":
+    if consultation.final_response and consultation.thread_status in ("approved", "delivered"):
         prior_ts = consultation.doctor_reviewed_at or consultation.delivered_at or consultation.updated_at or now
         if prior_ts >= now:
             prior_ts = now - datetime.timedelta(microseconds=1)
+        clinician_row = (
+            db.query(User.id)
+            .filter(User.role.in_(["doctor", "clinician", "physician"]), User.is_active.is_(True))
+            .order_by(User.id.asc())
+            .first()
+        )
         db.add(
             ConsultationReply(
                 id=str(uuid.uuid4()),
                 consultation_id=consultation.id,
                 patient_id=consultation.patient_id,
-                sender_user_id=principal.user_id,
+                sender_user_id=clinician_row[0] if clinician_row else principal.user_id,
                 sender_role="doctor",
                 content=consultation.final_response,
                 created_at=prior_ts,
             )
         )
         consultation.final_response = None
+        consultation.approved_content_hash = None
+        consultation.delivered_at = None
+        consultation.doctor_reviewed_at = None
 
     reply = ConsultationReply(
         id=str(uuid.uuid4()),
@@ -208,6 +237,13 @@ def post_thread_reply(
         created_at=now,
     )
     db.add(reply)
+    db.flush()
+
+    consultation.thread_status = "awaiting_doctor"
+    consultation.doctor_action = None
+    consultation.reject_reason = None
+    consultation.approval_version = int(getattr(consultation, "approval_version", 1) or 1) + 1
+    consultation.updated_at = now
 
     if redflag.get("has_firm_hit"):
         consultation.is_red_flag_override = True
@@ -215,13 +251,29 @@ def post_thread_reply(
         consultation.urgency_final = "urgent"
         consultation.redflag_hit_type = redflag.get("hit_type", "firm")
         consultation.redflag_category = redflag.get("primary_category")
-
-    consultation.thread_status = "awaiting_doctor"
-    consultation.doctor_action = None
-    consultation.updated_at = now
-
-    db.commit()
-    db.refresh(consultation)
+        consultation.ai_draft_json = None
+        consultation.validation_status = "manual_required"
+        consultation.skip_reason = "emergency"
+        db.commit()
+        db.refresh(consultation)
+    else:
+        prior_rows = (
+            db.query(ConsultationReply)
+            .filter(ConsultationReply.consultation_id == consultation.id)
+            .order_by(ConsultationReply.created_at.asc())
+            .all()
+        )
+        history = [{"role": "patient", "content": consultation.query_text}] + [
+            {"role": r.sender_role, "content": r.content} for r in prior_rows[:-1]
+        ]
+        try:
+            consultation = run_followup_pipeline(consultation, cleaned, history, db)
+        except Exception:
+            consultation.ai_draft_json = None
+            consultation.validation_status = "manual_required"
+            consultation.skip_reason = "followup_pipeline_failed"
+            db.commit()
+            db.refresh(consultation)
 
     reply_count = (
         db.query(ConsultationReply)
@@ -234,6 +286,10 @@ def post_thread_reply(
         "threadStatus": consultation.thread_status,
         "turnCount": base_turns + reply_count,
         "status": "reply_saved",
+        "hasDraft": consultation.ai_draft_json is not None,
+        "validationStatus": consultation.validation_status,
+        "isRedFlagOverride": bool(consultation.is_red_flag_override),
+        "emergencyGuidance": EMERGENCY_PORTAL_GUIDANCE if consultation.is_red_flag_override else None,
         "message": "Follow-up reply submitted for clinician review.",
     }
 

@@ -10,12 +10,28 @@ export interface QueueItemResponse {
   is_high_priority: boolean;
   is_red_flag_override: boolean;
   validation_status: 'passed' | 'passed_with_warning' | 'passed_with_outlier_caveat' | 'manual_required';
+  thread_status?: 'awaiting_doctor' | 'approved' | 'delivered' | 'rejected';
+  doctor_action?: string | null;
   has_draft: boolean;
   faithfulness_score?: number;
   ablation_arm?: string;
   patient_ehr_mismatch_flag?: boolean;
   missing_context_flag?: boolean;
+  alert_reason?: string | null;
+  turn_count?: number;
   created_at: string;
+  updated_at?: string;
+}
+
+export interface HealthStatusResponse {
+  status: string;
+  database_connected: boolean;
+  kb_retrieval_enabled: boolean;
+  kb_index_ready: boolean;
+  classifiers_ready: boolean;
+  llm_reachable: boolean;
+  llm_model?: string | null;
+  version: string;
 }
 
 export interface QueueStatsResponse {
@@ -53,6 +69,7 @@ export interface DoctorReviewResponse {
   edr_char?: number;
   edr_word?: number;
   doctor_reviewed_at: string;
+  approval_version?: number;
 }
 
 export interface BackendConsultationDetail {
@@ -77,7 +94,16 @@ export interface BackendConsultationDetail {
   patient_ehr_mismatch_flag?: boolean;
   missing_context_flag?: boolean;
   skip_reason?: string;
-  faithfulness_details?: { per_sentence?: Array<Record<string, unknown>> };
+  faithfulness_details?: {
+    per_sentence?: Array<{
+      text?: string;
+      cited_ids?: string[];
+      valid_citation?: boolean;
+      all_outlier?: boolean;
+      entailment_score?: number;
+      contradiction_score?: number;
+    }>;
+  };
   faithfulness_score?: number;
   citation_entailment_score?: number;
   ablation_arm?: string;
@@ -91,13 +117,17 @@ export interface BackendConsultationDetail {
   doctor_review_seconds?: number;
   doctor_reviewed_at?: string;
   delivered_at?: string;
+  approval_version?: number;
   created_at: string;
 }
 
 export const consultationApi = {
-  getQueue: (ablationArm?: string, limit = 50, offset = 0) =>
+  getHealth: () =>
+    apiClient.get<HealthStatusResponse>('/health'),
+
+  getQueue: (ablationArm?: string, limit = 50, offset = 0, status = 'awaiting_doctor') =>
     apiClient.get<QueueItemResponse[]>('/api/queue', {
-      params: { ablation_arm: ablationArm, limit, offset },
+      params: { ablation_arm: ablationArm, limit, offset, status },
     }),
 
   getQueueStats: () =>
@@ -119,9 +149,16 @@ export const consultationApi = {
   submitReview: (id: string, payload: DoctorReviewPayload) =>
     apiClient.post<DoctorReviewResponse>(`/api/consult/${id}/review`, payload),
 
-  deliverConsultation: (id: string) =>
-    apiClient.post<{ consultation_id: string; patient_id: string; thread_status: string; final_response: string; delivered_at: string }>(
-      `/api/consult/${id}/deliver`
+  reopenConsultation: (id: string) =>
+    apiClient.post<{ consultation_id: string; thread_status: string; approval_version: number }>(
+      `/api/consult/${id}/reopen`
+    ),
+
+  deliverConsultation: (id: string, expectedVersion?: number) =>
+    apiClient.post<{ consultation_id: string; patient_id: string; thread_status: string; final_response: string; delivered_at: string; approval_version?: number }>(
+      `/api/consult/${id}/deliver`,
+      undefined,
+      { params: expectedVersion !== undefined ? { expected_version: expectedVersion } : undefined }
     ),
 
   getDoctorAlerts: () =>

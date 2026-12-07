@@ -11,11 +11,11 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import case, desc, text
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import case, func, text
 from sqlalchemy.orm import Session
 
-from backend.app.db.models_v3 import Consultation, Patient
+from backend.app.db.models_v3 import Consultation, ConsultationReply, Patient
 from backend.app.db.session import get_db
 from backend.app.core.auth import Principal, require_clinician
 
@@ -29,34 +29,47 @@ async def get_queue(
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     _principal: Principal = Depends(require_clinician),
+    status: str = Query(
+        "awaiting_doctor",
+        description="Thread status filter: awaiting_doctor | approved | delivered | rejected | all",
+    ),
 ) -> list[dict]:
     """
-    Returns consultations awaiting doctor review.
+    Returns clinical consultations filtered by status (default: awaiting_doctor).
 
     Ordering: 3-tier urgency hierarchy (urgent > soon > routine),
-    then FIFO by creation time ascending (oldest first).
+    then FIFO by creation time ascending for pending items or newest first for completed.
     Excludes evaluation queries (is_eval == False).
-    Supports optional filtering by ablation_arm for research analysis.
     """
-    q = db.query(Consultation).filter(
-        Consultation.thread_status == "awaiting_doctor",
-        Consultation.is_eval == False,
-    )
+    allowed_statuses = {"awaiting_doctor", "approved", "delivered", "rejected", "all"}
+    raw_status = status if isinstance(status, str) else "awaiting_doctor"
+    normalized_status = (raw_status or "awaiting_doctor").strip().lower()
+    if normalized_status not in allowed_statuses:
+        raise HTTPException(status_code=422, detail=f"Invalid status filter '{status}'")
 
+    filters = [Consultation.is_eval == False]
+    if normalized_status != "all":
+        filters.append(Consultation.thread_status == normalized_status)
     if ablation_arm:
-        q = q.filter(Consultation.ablation_arm == ablation_arm)
+        filters.append(Consultation.ablation_arm == ablation_arm)
+    q = db.query(Consultation).filter(*filters)
 
-    # 3-tier urgency order (urgent=0, soon=1, routine=2), then FIFO
+    # 3-tier urgency order (urgent=0, soon=1, routine=2), then FIFO for pending or recent first
     urgency_order = case(
         (Consultation.urgency_final == "urgent", 0),
         (Consultation.urgency_final == "soon", 1),
         else_=2,
     )
+    time_order = (
+        Consultation.created_at.asc()
+        if normalized_status == "awaiting_doctor"
+        else Consultation.updated_at.desc()
+    )
 
     rows = (
         q.order_by(
             urgency_order,
-            Consultation.created_at.asc(),
+            time_order,
         )
         .offset(offset)
         .limit(limit)
@@ -64,7 +77,9 @@ async def get_queue(
     )
 
     patient_ids = list({r.patient_id for r in rows if getattr(r, "patient_id", None)})
+    consult_ids = [r.id for r in rows]
     patient_name_map = {}
+    reply_count_map: dict[str, int] = {}
     if patient_ids:
         try:
             p_rows = db.query(Patient).filter(Patient.id.in_(patient_ids)).all()
@@ -74,10 +89,31 @@ async def get_queue(
             }
         except Exception:
             patient_name_map = {}
+    if consult_ids:
+        try:
+            rc_rows = (
+                db.query(ConsultationReply.consultation_id, func.count(ConsultationReply.id))
+                .filter(ConsultationReply.consultation_id.in_(consult_ids))
+                .group_by(ConsultationReply.consultation_id)
+                .all()
+            )
+            reply_count_map = {cid: int(cnt) for cid, cnt in rc_rows}
+        except Exception:
+            reply_count_map = {}
 
     results = []
     for r in rows:
         p_name = patient_name_map.get(r.patient_id)
+        alert_reason = None
+        if r.is_red_flag_override:
+            alert_reason = "Emergency Red-Flag Override"
+            if r.redflag_category:
+                alert_reason += f" ({r.redflag_category.replace('_', ' ').title()})"
+        elif r.urgency_final == "urgent" or r.is_high_priority:
+            alert_reason = "Urgent Acuity Triage"
+
+        extra_replies = reply_count_map.get(r.id, 0)
+        turn_count = 1 + extra_replies + (1 if r.final_response else 0)
         results.append({
             "id": r.id,
             "patient_id": r.patient_id,
@@ -88,12 +124,17 @@ async def get_queue(
             "is_high_priority": r.is_high_priority,
             "is_red_flag_override": r.is_red_flag_override,
             "validation_status": r.validation_status,
+            "thread_status": r.thread_status,
+            "doctor_action": r.doctor_action,
             "has_draft": r.ai_draft_json is not None,
             "faithfulness_score": r.faithfulness_score,
             "ablation_arm": r.ablation_arm,
             "patient_ehr_mismatch_flag": getattr(r, "patient_ehr_mismatch_flag", None),
             "missing_context_flag": getattr(r, "missing_context_flag", None),
+            "alert_reason": alert_reason,
+            "turn_count": turn_count,
             "created_at": str(r.created_at),
+            "updated_at": str(r.updated_at),
         })
 
     return results

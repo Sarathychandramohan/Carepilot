@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { useParams, useNavigate } from 'react-router-dom';
 import { patientApi } from '../services/api/patientApi';
-import { ChevronLeft, AlertTriangle } from 'lucide-react';
+import { ChevronLeft, AlertTriangle, Download, FileText } from 'lucide-react';
+import toast from 'react-hot-toast';
 
 const unavailable = <span className="text-text-muted">Unavailable</span>;
 
@@ -12,6 +13,12 @@ export function PatientWorkspacePage() {
   const { data: ehr, error } = useQuery({
     queryKey: ['patient-ehr', id],
     queryFn: () => patientApi.getPatientEhr(id!),
+    enabled: Boolean(id),
+  });
+
+  const { data: documents = [] } = useQuery({
+    queryKey: ['patient-documents', id],
+    queryFn: () => patientApi.listDocuments(id!),
     enabled: Boolean(id),
   });
 
@@ -193,6 +200,38 @@ export function PatientWorkspacePage() {
           )}
         </Section>
       </div>
+
+      <Section title="Patient-Uploaded Documents">
+        {documents.length ? (
+          <div className="space-y-2">
+            {documents.map((doc) => (
+              <div key={doc.id} className="bg-gray-50 border border-border-subtle rounded-lg p-3 flex items-center justify-between">
+                <div className="flex items-center space-x-3 min-w-0">
+                  <FileText className="w-4 h-4 text-primary shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-medium text-text-navy truncate">{doc.filename}</div>
+                    <div className="text-xs text-text-muted">
+                      {doc.category} · {(doc.sizeBytes / 1024).toFixed(1)} KB · {new Date(doc.createdAt).toLocaleDateString()}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={() => {
+                    void patientApi.downloadDocument(ehr.id, doc.id, doc.filename).catch((err) => {
+                      toast.error(err instanceof Error ? err.message : 'Download failed');
+                    });
+                  }}
+                  className="px-3 py-1.5 bg-white border border-border-subtle rounded-md text-xs font-semibold text-primary hover:bg-blue-50 flex items-center shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5 mr-1.5" /> Download
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-text-muted">No patient documents have been uploaded yet.</p>
+        )}
+      </Section>
     </div>
   );
 }

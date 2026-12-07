@@ -11,9 +11,10 @@ or manual_required status if any gate failed).
 from __future__ import annotations
 
 from typing import Optional
+import hashlib
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -103,6 +104,7 @@ class DoctorReviewResponse(BaseModel):
     edr_char: Optional[float]
     edr_word: Optional[float]
     doctor_reviewed_at: str
+    approval_version: int = 1
 
 
 class DeliveryResponse(BaseModel):
@@ -111,6 +113,11 @@ class DeliveryResponse(BaseModel):
     thread_status: str
     final_response: str
     delivered_at: str
+    approval_version: int = 1
+
+
+def _content_hash(text: str) -> str:
+    return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +256,7 @@ async def get_consultation(
         "doctor_review_seconds": row.doctor_review_seconds,
         "doctor_reviewed_at": str(row.doctor_reviewed_at) if row.doctor_reviewed_at else None,
         "delivered_at": str(row.delivered_at) if row.delivered_at else None,
+        "approval_version": int(getattr(row, "approval_version", 1) or 1),
         "created_at": str(row.created_at),
     }
 
@@ -349,6 +357,10 @@ async def submit_doctor_review(
     row.edit_distance_words = distances["edit_distance_words"]
     row.edr_char = distances["edr_char"]
     row.edr_word = distances["edr_word"]
+    row.approval_version = int(getattr(row, "approval_version", 0) or 0) + 1
+    row.approved_content_hash = (
+        _content_hash(final_response) if canonical_action != "rejected" and final_response else None
+    )
 
     db.commit()
     db.refresh(row)
@@ -365,7 +377,41 @@ async def submit_doctor_review(
         edr_char=row.edr_char,
         edr_word=row.edr_word,
         doctor_reviewed_at=str(row.doctor_reviewed_at),
+        approval_version=int(getattr(row, "approval_version", 1) or 1),
     )
+
+
+@router.post("/{consultation_id}/reopen", response_model=dict)
+async def reopen_approved_consultation(
+    consultation_id: str,
+    db: Session = Depends(get_db),
+    _principal: Principal = Depends(require_clinician),
+) -> dict:
+    """
+    Invalidate an unreleased approval ('approved' -> 'awaiting_doctor') so a
+    clinician can edit and re-approve before portal delivery.
+    """
+    row = resolve_consultation(db, consultation_id, for_update=True)
+    if not row:
+        raise HTTPException(status_code=404, detail="Consultation not found")
+    if row.thread_status != "approved":
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only unreleased approved consultations can be reopened (current state: '{row.thread_status}')",
+        )
+    row.thread_status = "awaiting_doctor"
+    row.doctor_action = None
+    row.approved_content_hash = None
+    row.approval_version = int(getattr(row, "approval_version", 1) or 1) + 1
+    row.updated_at = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    db.commit()
+    db.refresh(row)
+    return {
+        "consultation_id": row.id,
+        "thread_status": row.thread_status,
+        "approval_version": int(row.approval_version),
+    }
 
 
 @router.post("/{consultation_id}/deliver", response_model=DeliveryResponse)
@@ -373,6 +419,7 @@ async def deliver_consultation(
     consultation_id: str,
     db: Session = Depends(get_db),
     _principal: Principal = Depends(require_clinician),
+    expected_version: Optional[int] = Query(None, description="Optional optimistic approval version guard"),
 ) -> DeliveryResponse:
     """
     Release a doctor-approved response in the patient portal (P10).
@@ -406,6 +453,7 @@ async def deliver_consultation(
             thread_status="delivered",
             final_response=row.final_response,
             delivered_at=str(row.delivered_at),
+            approval_version=int(getattr(row, "approval_version", 1) or 1),
         )
 
     if row.thread_status != "approved" or row.doctor_action not in ("approved", "edited"):
@@ -415,12 +463,28 @@ async def deliver_consultation(
             detail=f"Consultation cannot be delivered from state '{row.thread_status}'.",
         )
 
+    current_version = int(getattr(row, "approval_version", 1) or 1)
+    if isinstance(expected_version, int) and expected_version != current_version:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Stale approval version {expected_version}; current version is {current_version}.",
+        )
+
+    if isinstance(row.approved_content_hash, str) and row.approved_content_hash and _content_hash(row.final_response or "") != row.approved_content_hash:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Approved response integrity mismatch; fresh clinician approval required.",
+        )
+
     clean_text = sanitize_delivery_text(row.final_response or "")
     if not clean_text:
         raise HTTPException(status_code=400, detail="Cannot deliver empty consultation response")
 
     now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     row.final_response = clean_text
+    row.approved_content_hash = _content_hash(clean_text)
     row.delivered_at = now
     row.thread_status = "delivered"
 
@@ -433,4 +497,5 @@ async def deliver_consultation(
         thread_status=row.thread_status,
         final_response=row.final_response,
         delivered_at=str(row.delivered_at),
+        approval_version=int(getattr(row, "approval_version", 1) or 1),
     )

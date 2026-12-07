@@ -80,7 +80,8 @@ def get_embedder():
                 "Approved local embedding snapshot could not be loaded"
             ) from exc
         try:
-            actual_dimension = candidate.get_sentence_embedding_dimension()
+            dim_fn = getattr(candidate, "get_embedding_dimension", None) or candidate.get_sentence_embedding_dimension
+            actual_dimension = dim_fn()
         except Exception as exc:
             raise ArtifactIntegrityError("Embedding model dimension could not be verified") from exc
         if actual_dimension != settings.embedding_dimension:

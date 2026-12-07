@@ -1,15 +1,20 @@
 import { NavLink } from 'react-router-dom';
 import { LayoutDashboard, Inbox, Users, Calendar, BarChart2, Bell, Settings, LogOut, Activity } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '../../services/authStore';
-import { useEffect, useState } from 'react';
 import { consultationApi } from '../../services/api/consultationApi';
 import { cn } from '../../utils/cn';
 
 export function Sidebar() {
   const logout = useAuthStore(state => state.logout);
   const user = useAuthStore(state => state.user);
-  const [pendingCount, setPendingCount] = useState<number | null>(null);
-  useEffect(() => { consultationApi.getQueueStats().then(stats => setPendingCount(stats.total_pending)).catch(() => setPendingCount(null)); }, []);
+
+  const { data: stats } = useQuery({
+    queryKey: ['queue', 'stats'],
+    queryFn: () => consultationApi.getQueueStats(),
+    refetchInterval: 15_000,
+  });
+  const pendingCount = stats?.total_pending ?? null;
 
   const navItems = [
     { icon: LayoutDashboard, label: 'Dashboard', to: '/dashboard' },
@@ -27,7 +32,7 @@ export function Sidebar() {
         <Activity className="h-8 w-8 text-primary mr-2" />
         <span className="text-xl font-bold text-text-navy">CarePilot AI</span>
       </div>
-      
+
       <nav className="flex-1 overflow-y-auto py-4">
         <ul className="space-y-1 px-3">
           {navItems.map((item) => (
@@ -36,8 +41,8 @@ export function Sidebar() {
                 to={item.to}
                 className={({ isActive }) => cn(
                   "flex items-center justify-between px-3 py-2 rounded-md transition-colors",
-                  isActive 
-                    ? "bg-primary/10 text-primary font-medium" 
+                  isActive
+                    ? "bg-primary/10 text-primary font-medium"
                     : "text-text-muted hover:bg-bg-app hover:text-text-navy"
                 )}
               >
@@ -62,7 +67,7 @@ export function Sidebar() {
             <span className="text-sm font-medium text-text-navy truncate w-32">{user?.name}</span>
             <span className="text-xs text-text-muted truncate w-32">{user?.specialization}</span>
           </div>
-          <button 
+          <button
             onClick={logout}
             className="p-2 text-text-muted hover:text-urgent hover:bg-bg-app rounded-md transition-colors"
             title="Log out"

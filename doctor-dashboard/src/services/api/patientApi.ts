@@ -1,4 +1,4 @@
-import { apiClient } from './apiClient';
+import { API_BASE_URL, apiClient } from './apiClient';
 
 export interface PatientListItem {
   id: string;
@@ -73,6 +73,16 @@ export interface PatientEhrData {
   immunizations: Array<{ id: string; description?: string | null; date?: string | null }>;
 }
 
+export interface PatientDocumentItem {
+  id: string;
+  patientId: string;
+  filename: string;
+  contentType: string;
+  category: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
 export const patientApi = {
   getPatients: (search?: string, limit = 50, offset = 0) =>
     apiClient.get<PatientListItem[]>('/api/patients', {
@@ -81,4 +91,26 @@ export const patientApi = {
 
   getPatientEhr: (patientId: string) =>
     apiClient.get<PatientEhrData>(`/api/patient/${patientId}/ehr`),
+
+  listDocuments: (patientId: string) =>
+    apiClient.get<PatientDocumentItem[]>(`/api/patient/${patientId}/documents`),
+
+  downloadDocument: async (patientId: string, documentId: string, filename: string): Promise<void> => {
+    const token = localStorage.getItem('carepilot:access-token');
+    const resp = await fetch(`${API_BASE_URL}/api/patient/${patientId}/documents/${documentId}/download`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!resp.ok) {
+      throw new Error(`Could not download document (HTTP ${resp.status})`);
+    }
+    const blob = await resp.blob();
+    const url = window.URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.URL.revokeObjectURL(url);
+  },
 };

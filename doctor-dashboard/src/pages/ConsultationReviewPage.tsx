@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { consultationApi, BackendConsultationDetail } from '../services/api/consultationApi';
-import { patientApi, PatientEhrData } from '../services/api/patientApi';
+import { patientApi, PatientEhrData, PatientDocumentItem } from '../services/api/patientApi';
 import { appointmentApi, AppointmentRow, AppointmentStatus, AppointmentRecommendationPayload } from '../services/api/appointmentApi';
 import { useAuthStore } from '../services/authStore';
 import { Dialog } from '@headlessui/react';
-import { ExternalLink, AlertCircle, FileText, CheckCircle2, ChevronLeft, Pencil, Sparkles, RotateCcw, ShieldAlert, Cpu, Clock } from 'lucide-react';
+import { ExternalLink, AlertCircle, FileText, CheckCircle2, ChevronLeft, Pencil, Sparkles, RotateCcw, ShieldAlert, Cpu, Clock, Download } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { cn } from '../utils/cn';
 
@@ -50,6 +51,7 @@ function formatAppointmentTime(row: AppointmentRow): string {
 export function ConsultationReviewPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const clinician = useAuthStore(state => state.user);
 
   const [draftContent, setDraftContent] = useState('');
@@ -62,6 +64,7 @@ export function ConsultationReviewPage() {
   const [reviewStartTime] = useState(Date.now());
   const [selectedCategories, setSelectedCategories] = useState<Record<string, boolean>>({ no_change: true });
   const [patientEhr, setPatientEhr] = useState<PatientEhrData | null>(null);
+  const [patientDocs, setPatientDocs] = useState<PatientDocumentItem[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -84,6 +87,9 @@ export function ConsultationReviewPage() {
       patientApi.getPatientEhr(pid)
         .then(data => setPatientEhr(data))
         .catch(err => setLoadError(err instanceof Error ? err.message : 'Patient EHR unavailable'));
+      patientApi.listDocuments(pid)
+        .then(setPatientDocs)
+        .catch(() => setPatientDocs([]));
     }
   }, [backendConsultation?.patient_id]);
   
@@ -290,10 +296,17 @@ export function ConsultationReviewPage() {
         thread_status: savedReview.thread_status,
         doctor_action: savedReview.doctor_action,
         final_response: savedReview.final_response,
+        approval_version: savedReview.approval_version ?? current.approval_version,
       } : current);
       try {
-        const released = await consultationApi.deliverConsultation(id!);
-        setBackendConsultation(current => current ? { ...current, thread_status: released.thread_status, delivered_at: released.delivered_at } : current);
+        const released = await consultationApi.deliverConsultation(id!, savedReview.approval_version);
+        setBackendConsultation(current => current ? {
+          ...current,
+          thread_status: released.thread_status,
+          delivered_at: released.delivered_at,
+          approval_version: released.approval_version ?? current.approval_version,
+        } : current);
+        void queryClient.invalidateQueries({ queryKey: ['queue'] });
       } catch (apiErr) {
         toast.error(`Review was saved, but the response was not released: ${apiErr instanceof Error ? apiErr.message : 'delivery unavailable'}`);
         return;
@@ -313,12 +326,39 @@ export function ConsultationReviewPage() {
     if (isSubmitting) return;
     setIsSubmitting(true);
     try {
-      const released = await consultationApi.deliverConsultation(id!);
-      setBackendConsultation(current => current ? { ...current, thread_status: released.thread_status, delivered_at: released.delivered_at } : current);
+      const released = await consultationApi.deliverConsultation(id!, backendConsultation?.approval_version);
+      setBackendConsultation(current => current ? {
+        ...current,
+        thread_status: released.thread_status,
+        delivered_at: released.delivered_at,
+        approval_version: released.approval_version ?? current.approval_version,
+      } : current);
+      void queryClient.invalidateQueries({ queryKey: ['queue'] });
       toast.success('Approved response released in the patient portal');
       navigate('/reviews');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Response was not released');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleReopenForRevision = async () => {
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      const reopened = await consultationApi.reopenConsultation(id!);
+      setBackendConsultation(current => current ? {
+        ...current,
+        thread_status: reopened.thread_status,
+        doctor_action: undefined,
+        approval_version: reopened.approval_version,
+      } : current);
+      setIsEditing(true);
+      void queryClient.invalidateQueries({ queryKey: ['queue'] });
+      toast.success('Prior approval invalidated — edit and re-approve before release');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not reopen consultation');
     } finally {
       setIsSubmitting(false);
     }
@@ -445,15 +485,34 @@ export function ConsultationReviewPage() {
             {patientEhr.allergies.length ? patientEhr.allergies.slice(0, 5).map(a => <div key={a.id} className="text-sm text-text-navy bg-gray-50 px-2 py-1 rounded mb-1">{a.description || 'Description unavailable'} · severity {a.severity || 'unavailable'}</div>) : <p className="text-xs text-text-muted">No allergy records returned; this does not establish NKDA.</p>}
           </div>
 
-          <div className="mt-6">
-            <h3 className="text-sm font-semibold text-text-muted uppercase mb-2">Recent clinical events</h3>
-            {patientEhr.encounters.slice(0, 3).map(e => <div key={e.id} className="text-xs text-text-navy bg-gray-50 px-2 py-2 rounded mb-1"><b>{e.date || 'Date unavailable'}</b> · {e.description || e.encounterClass || 'Encounter description unavailable'}</div>)}
-            {patientEhr.procedures.slice(0, 2).map(p => <div key={p.id} className="text-xs text-text-navy bg-gray-50 px-2 py-2 rounded mb-1"><b>{p.date || 'Date unavailable'}</b> · {p.description || 'Procedure description unavailable'}</div>)}
-            {patientEhr.carePlans.slice(0, 2).map(p => <div key={p.id} className="text-xs text-text-navy bg-gray-50 px-2 py-2 rounded mb-1">Care plan: {p.description || 'description unavailable'} · {p.startDate || 'date unavailable'}</div>)}
-            {patientEhr.immunizations.slice(0, 2).map(i => <div key={i.id} className="text-xs text-text-navy bg-gray-50 px-2 py-2 rounded mb-1">Immunization: {i.description || 'description unavailable'} · {i.date || 'date unavailable'}</div>)}
-            {patientEhr.encounters.length + patientEhr.procedures.length + patientEhr.carePlans.length + patientEhr.immunizations.length === 0 && <p className="text-xs text-text-muted">No recent event records returned.</p>}
+            <div className="mt-6">
+              <h3 className="text-sm font-semibold text-text-muted uppercase mb-2">Recent clinical events</h3>
+              {patientEhr.encounters.slice(0, 3).map(e => <div key={e.id} className="text-xs text-text-navy bg-gray-50 px-2 py-2 rounded mb-1"><b>{e.date || 'Date unavailable'}</b> · {e.description || e.encounterClass || 'Encounter description unavailable'}</div>)}
+              {patientEhr.procedures.slice(0, 2).map(p => <div key={p.id} className="text-xs text-text-navy bg-gray-50 px-2 py-2 rounded mb-1"><b>{p.date || 'Date unavailable'}</b> · {p.description || 'Procedure description unavailable'}</div>)}
+              {patientEhr.carePlans.slice(0, 2).map(p => <div key={p.id} className="text-xs text-text-navy bg-gray-50 px-2 py-2 rounded mb-1">Care plan: {p.description || 'description unavailable'} · {p.startDate || 'date unavailable'}</div>)}
+              {patientEhr.immunizations.slice(0, 2).map(i => <div key={i.id} className="text-xs text-text-navy bg-gray-50 px-2 py-2 rounded mb-1">Immunization: {i.description || 'description unavailable'} · {i.date || 'date unavailable'}</div>)}
+              {patientEhr.encounters.length + patientEhr.procedures.length + patientEhr.carePlans.length + patientEhr.immunizations.length === 0 && <p className="text-xs text-text-muted">No recent event records returned.</p>}
+            </div>
+
+            <div className="mt-6">
+              <h3 className="text-sm font-semibold text-text-muted uppercase mb-2">Patient Documents ({patientDocs.length})</h3>
+              {patientDocs.length > 0 ? patientDocs.map(doc => (
+                <div key={doc.id} className="flex items-center justify-between text-xs bg-gray-50 px-2.5 py-2 rounded mb-1.5 border border-border-subtle">
+                  <div className="min-w-0 pr-2">
+                    <div className="font-medium text-text-navy truncate">{doc.filename}</div>
+                    <div className="text-[10px] text-text-muted">{doc.category} · {(doc.sizeBytes / 1024).toFixed(1)} KB</div>
+                  </div>
+                  <button
+                    onClick={() => void patientApi.downloadDocument(effectivePatient.id, doc.id, doc.filename).catch(err => toast.error(err instanceof Error ? err.message : 'Download failed'))}
+                    className="p-1.5 text-primary hover:bg-blue-50 rounded shrink-0"
+                    title="Download patient document"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )) : <p className="text-xs text-text-muted">No patient-uploaded documents.</p>}
+            </div>
           </div>
-        </div>
 
         {/* Column 2: Full Multi-Turn Conversation Thread (Module 1) */}
         <div className="bg-bg-app overflow-y-auto p-6 flex flex-col">
@@ -552,10 +611,37 @@ export function ConsultationReviewPage() {
                 </div>
                 {backendConsultation.faithfulness_score !== undefined && backendConsultation.faithfulness_score !== null && (
                   <div className="flex justify-between items-center text-text-muted">
-                    <span>NLI Faithfulness</span>
+                    <span>Citation Coverage (B5a)</span>
                     <span className="font-mono text-text-navy font-semibold">{(backendConsultation.faithfulness_score * 100).toFixed(0)}%</span>
                   </div>
                 )}
+                {backendConsultation.citation_entailment_score !== undefined && backendConsultation.citation_entailment_score !== null && (
+                  <div className="flex justify-between items-center text-text-muted">
+                    <span>NLI Entailment (B5b)</span>
+                    <span className="font-mono text-text-navy font-semibold">{backendConsultation.citation_entailment_score.toFixed(3)}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {backendConsultation.faithfulness_details?.per_sentence && backendConsultation.faithfulness_details.per_sentence.length > 0 && (
+              <div className="mb-3 border border-border-subtle rounded-lg p-2.5 bg-white">
+                <div className="text-[11px] font-bold text-text-muted uppercase mb-2">Per-Sentence Evidence Audit</div>
+                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                  {backendConsultation.faithfulness_details.per_sentence.map((sent, idx) => (
+                    <div key={idx} className="text-[11px] p-1.5 rounded bg-gray-50 border border-border-subtle">
+                      <div className="flex items-center justify-between gap-2 mb-0.5">
+                        <span className={`font-semibold ${sent.valid_citation ? 'text-success' : 'text-urgent'}`}>
+                          S{idx + 1}: {sent.valid_citation ? 'Cited' : 'Missing/Outlier'}
+                        </span>
+                        <span className="font-mono text-[10px] text-text-muted">
+                          entail={sent.entailment_score ?? '—'} · contra={sent.contradiction_score ?? '—'}
+                        </span>
+                      </div>
+                      <p className="text-text-navy line-clamp-2">{sent.text}</p>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -755,7 +841,7 @@ export function ConsultationReviewPage() {
             </>
           )}
          </div>
-       </div> : backendConsultation.thread_status === 'approved' ? <div className="bg-white border-t border-border-subtle p-4 flex items-center justify-between"><span className="text-sm text-text-muted">Review is approved but not yet released.</span><button onClick={handleReleaseApproved} disabled={isSubmitting} className="px-4 py-2 text-white bg-primary rounded-md font-bold disabled:opacity-50 disabled:cursor-not-allowed">Release to Patient Portal</button></div> : <div className="bg-white border-t border-border-subtle p-4 text-sm text-text-muted">Review state: <b>{backendConsultation.thread_status}</b>{backendConsultation.doctor_action ? ` · clinician action: ${backendConsultation.doctor_action}` : ''}. No further review transition is available.</div>}
+       </div> : backendConsultation.thread_status === 'approved' ? <div className="bg-white border-t border-border-subtle p-4 flex items-center justify-between"><span className="text-sm text-text-muted">Approved (v{backendConsultation.approval_version ?? 1}) — not yet released to patient portal.</span><div className="flex items-center space-x-2"><button onClick={handleReopenForRevision} disabled={isSubmitting} className="px-4 py-2 text-text-navy bg-gray-100 rounded-md hover:bg-gray-200 font-semibold text-sm disabled:opacity-50 disabled:cursor-not-allowed">Revise (Invalidates Approval)</button><button onClick={handleReleaseApproved} disabled={isSubmitting} className="px-4 py-2 text-white bg-primary rounded-md font-bold disabled:opacity-50 disabled:cursor-not-allowed">Release to Patient Portal</button></div></div> : <div className="bg-white border-t border-border-subtle p-4 text-sm text-text-muted">Review state: <b>{backendConsultation.thread_status}</b>{backendConsultation.doctor_action ? ` · clinician action: ${backendConsultation.doctor_action}` : ''}. No further review transition is available.</div>}
 
       {/* Approve Modal with 12 Clinical Edit Categories */}
       <Dialog open={isApproveOpen} onClose={() => setIsApproveOpen(false)} className="relative z-50">

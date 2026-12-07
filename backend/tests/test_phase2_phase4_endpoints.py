@@ -33,7 +33,10 @@ def test_health_endpoint():
     body = resp.json()
     assert body["database_connected"] is True
     assert "kb_retrieval_enabled" in body
+    assert "kb_index_ready" in body
+    assert "classifiers_ready" in body
     assert "llm_reachable" in body
+    assert "llm_model" in body
 
 
 def test_analytics_endpoints_require_clinician():
@@ -265,3 +268,89 @@ def test_rate_limiter_429():
         raise AssertionError("Expected 429")
     except Exception as exc:
         assert getattr(exc, "status_code", None) == 429
+
+
+def test_approval_version_invalidation_and_queue_status_filter():
+    client = TestClient(app)
+    db = SessionLocal()
+    cid = str(uuid.uuid4())
+    pat_id = "000cb105-0f6a-e089-2701-7fa5fdf7ec03"
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    doc_headers = {"Authorization": f"Bearer {create_access_token(1001)}"}
+    pat_headers = {"Authorization": f"Bearer {create_access_token(1002)}"}
+
+    try:
+        db.add(
+            Consultation(
+                id=cid,
+                patient_id=pat_id,
+                query_text="Version guard test query",
+                thread_status="awaiting_doctor",
+                validation_status="passed",
+                ai_draft_json={"sentences": [{"text": "Initial draft.", "citations": []}]},
+                is_eval=False,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.commit()
+
+        # Approve v1 (approval_version advances from 1 -> 2)
+        rev1 = client.post(
+            f"/api/consult/{cid}/review",
+            json={"doctor_action": "approved", "final_response": "Approved v1 text."},
+            headers=doc_headers,
+        )
+        assert rev1.status_code == 200
+        v1 = rev1.json()["approval_version"]
+
+        # Queue filter status=approved should include this consultation
+        q_approved = client.get("/api/queue", params={"status": "approved"}, headers=doc_headers)
+        assert q_approved.status_code == 200
+        assert any(item["id"] == cid and item["thread_status"] == "approved" for item in q_approved.json())
+
+        # Reopening invalidates prior approval before delivery
+        reopen = client.post(f"/api/consult/{cid}/reopen", headers=doc_headers)
+        assert reopen.status_code == 200
+        assert reopen.json()["thread_status"] == "awaiting_doctor"
+
+        # Stale v1 cannot be delivered after invalidation
+        stale = client.post(
+            f"/api/consult/{cid}/deliver",
+            params={"expected_version": v1},
+            headers=doc_headers,
+        )
+        assert stale.status_code == 409
+
+        # Re-approve with edited v2 text and verify only v2 can be delivered
+        rev2 = client.post(
+            f"/api/consult/{cid}/review",
+            json={"doctor_action": "edited", "final_response": "Approved v2 revised text."},
+            headers=doc_headers,
+        )
+        assert rev2.status_code == 200
+        v2 = rev2.json()["approval_version"]
+        assert v2 > v1
+
+        stale_after_reapprove = client.post(
+            f"/api/consult/{cid}/deliver",
+            params={"expected_version": v1},
+            headers=doc_headers,
+        )
+        assert stale_after_reapprove.status_code == 409
+
+        delivered = client.post(
+            f"/api/consult/{cid}/deliver",
+            params={"expected_version": v2},
+            headers=doc_headers,
+        )
+        assert delivered.status_code == 200
+        assert delivered.json()["final_response"] == "Approved v2 revised text."
+
+        pat_view = client.get(f"/api/patient/{pat_id}/consultations/{cid}", headers=pat_headers)
+        assert pat_view.status_code == 200
+        assert pat_view.json()["final_response"] == "Approved v2 revised text."
+    finally:
+        db.query(Consultation).filter(Consultation.id == cid).delete()
+        db.commit()
+        db.close()

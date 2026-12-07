@@ -84,7 +84,12 @@ def _require_test_url():
         pytest.fail(
             f"SAFETY: test URL must use the psycopg3 dialect; got '{url.drivername}'"
         )
-    dbname = url.database or ""
+    dbname = (url.database or "").strip()
+    if not dbname:
+        pytest.skip(
+            "Integration test DB name not configured in CAREPILOT_TEST_DB_URL "
+            "(expected disposable carepilot_conc_YYYYMMDD_HHMMSS database)."
+        )
     if FORBIDDEN_TOKEN in dbname:
         pytest.fail(
             f"SAFETY: test database name '{dbname}' must not contain '{FORBIDDEN_TOKEN}'."

@@ -64,6 +64,21 @@ LAB_INTENT_CODES: dict[str, list[str]] = {
     "followup_appointment": [],  # encounters only
 }
 
+# Equivalent Synthea LOINC specimen/assay aliases so Blood vs Serum/Plasma rows
+# resolve uniformly without altering canonical concept identifiers.
+LOINC_SPECIMEN_ALIASES: dict[str, list[str]] = {
+    "2160-0": ["38483-4"],   # Creatinine (Serum/Plasma <-> Blood)
+    "38483-4": ["2160-0"],
+    "2089-1": ["18262-6"],   # LDL Cholesterol (Calculated <-> Direct)
+    "18262-6": ["2089-1"],
+    "2345-7": ["2339-0"],    # Glucose (Serum/Plasma <-> Blood)
+    "2339-0": ["2345-7"],
+    "2823-3": ["6298-4"],    # Potassium (Serum/Plasma <-> Blood)
+    "6298-4": ["2823-3"],
+    "2947-0": ["2951-2"],    # Sodium (Blood <-> Serum/Plasma)
+    "2951-2": ["2947-0"],
+}
+
 EHR_RETRIEVAL_K = 5  # max rows per category; overridden by settings
 
 
@@ -129,11 +144,16 @@ def retrieve_ehr(
             elif c.get("code"):
                 concept_loinc.append(c["code"])
 
-    # Add intent-driven base codes
+    # Add intent-driven base codes and equivalent Synthea LOINC aliases
     extra_codes: list[str] = []
     for it in active_intents:
         extra_codes.extend(LAB_INTENT_CODES.get(it, []))
-    all_loinc = list(dict.fromkeys(concept_loinc + extra_codes))  # dedupe, preserve order
+    base_loinc = list(dict.fromkeys(concept_loinc + extra_codes))
+    expanded_loinc: list[str] = []
+    for code in base_loinc:
+        expanded_loinc.append(code)
+        expanded_loinc.extend(LOINC_SPECIMEN_ALIASES.get(code, []))
+    all_loinc = list(dict.fromkeys(expanded_loinc))  # dedupe, preserve order
 
     # ── Lab Results ─────────────────────────────────────────────────────────
     if any(it in ("lab_result_query", "medication_query", "symptom_report") for it in active_intents) and all_loinc:

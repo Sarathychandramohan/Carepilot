@@ -51,7 +51,10 @@ export default function ConsultationDetailScreen() {
     if (trimmed.length < 2 || !id || sendingReply) return;
     setSendingReply(true);
     try {
-      await consultationApi.sendFollowUpReply(id, trimmed);
+      const res = await consultationApi.sendFollowUpReply(id, trimmed);
+      if (res?.isRedFlagOverride && res?.emergencyGuidance) {
+        Alert.alert('Emergency guidance', res.emergencyGuidance);
+      }
       setReplyText('');
       await load();
     } catch (err) {
@@ -81,6 +84,7 @@ export default function ConsultationDetailScreen() {
 
   const delivered = consultation.thread_status === 'delivered';
   const rejected = consultation.thread_status === 'rejected';
+  const emergencyText = thread?.emergencyGuidance || null;
   const extraReplies = (thread?.messages || []).filter(
     m => !m.id.startsWith('m-query-') && !m.id.startsWith('m-doc-')
   );
@@ -93,20 +97,19 @@ export default function ConsultationDetailScreen() {
         <Text className="text-xs text-textSecondary mt-2">Submitted {new Date(consultation.created_at).toLocaleString()}</Text>
       </View>
 
+      {emergencyText && (
+        <View className="bg-urgent/10 p-4 rounded-2xl border border-urgent/40 mb-4">
+          <Text className="text-urgent font-bold">Emergency guidance</Text>
+          <Text className="text-textPrimary mt-2 leading-6">{emergencyText}</Text>
+        </View>
+      )}
+
       {delivered ? (
-        <>
-          {consultation.message && (
-            <View className="bg-urgent/10 p-4 rounded-2xl border border-urgent/30 mb-4">
-              <Text className="text-urgent font-bold">Emergency guidance</Text>
-              <Text className="text-textPrimary mt-2 leading-6">{consultation.message}</Text>
-            </View>
-          )}
-          <View className="bg-success/10 p-4 rounded-2xl border border-success/30">
-            <Text className="text-success font-bold">Clinician-approved response</Text>
-            <Text className="text-textPrimary mt-3 leading-6">{consultation.final_response}</Text>
-            {consultation.delivered_at && <Text className="text-textSecondary text-xs mt-3">Released {new Date(consultation.delivered_at).toLocaleString()}</Text>}
-          </View>
-        </>
+        <View className="bg-success/10 p-4 rounded-2xl border border-success/30">
+          <Text className="text-success font-bold">Clinician-approved response</Text>
+          <Text className="text-textPrimary mt-3 leading-6">{consultation.final_response}</Text>
+          {consultation.delivered_at && <Text className="text-textSecondary text-xs mt-3">Released {new Date(consultation.delivered_at).toLocaleString()}</Text>}
+        </View>
       ) : rejected ? (
         <View className="bg-card p-4 rounded-2xl border border-border">
           <Text className="text-textPrimary font-bold">Consultation closed</Text>

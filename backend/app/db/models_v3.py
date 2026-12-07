@@ -34,6 +34,11 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, relationship
 
 
+def _utcnow_naive() -> datetime.datetime:
+    """Return current UTC timestamp as a naive datetime (module convention)."""
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -47,7 +52,7 @@ class User(Base):
     email = Column(String(255), nullable=False, unique=True)
     full_name = Column(String(255))
     role = Column(String(50))
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow_naive)
     password_hash = Column(String(255))
     patient_id = Column(String(36), ForeignKey("patients.id"), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
@@ -165,6 +170,7 @@ class LabResult(Base):
     is_abnormal = Column(Boolean)             # Computed against reference_ranges
     ref_min = Column(Float)                   # Denormalised from reference_ranges at load
     ref_max = Column(Float)
+    is_outlier = Column(Boolean, default=False)
 
     patient = relationship("Patient", back_populates="lab_results")
     encounter = relationship("Encounter", back_populates="lab_results")
@@ -319,10 +325,16 @@ class ReferenceRange(Base):
     normal_min = Column(Float, nullable=True)      # None = no lower bound
     normal_max = Column(Float, nullable=True)      # None = no upper bound
     unit = Column(String(50))
+    units = Column(String(50))
+    ref_min = Column(Float, nullable=True)
+    ref_max = Column(Float, nullable=True)
     age_min = Column(Integer, nullable=True)       # None = all ages
     age_max = Column(Integer, nullable=True)
     gender = Column(String(1), nullable=True)      # 'M', 'F', None = both
     source = Column(String(100), default="synthea_defaults")
+    verified = Column(Boolean, nullable=True)
+    citation_url = Column(Text, nullable=True)
+    citation_text = Column(Text, nullable=True)
 
 
 # ---------------------------------------------------------------------------
@@ -511,13 +523,15 @@ class Consultation(Base):
     edr_char = Column(Float)   # edit_distance_chars / max(|draft|, |final|)
     edr_word = Column(Float)   # word-level EDR
 
-    # P10: Patient delivery
+    # P10: Patient delivery & version-bound approval integrity
     patient_notified_at = Column(DateTime)
     delivered_at = Column(DateTime, nullable=True)
+    approval_version = Column(Integer, default=1, server_default="1", nullable=False)
+    approved_content_hash = Column(String(64), nullable=True)
 
     # Timestamps
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow_naive)
+    updated_at = Column(DateTime, default=_utcnow_naive, onupdate=_utcnow_naive)
 
     # ── Migration 002: Pillar C run tracking ─────────────────────────────────
     # NULL for all pre-harness consultations; set by the eval harness at row creation.

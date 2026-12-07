@@ -1,5 +1,5 @@
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
-import { useEffect, useState } from 'react';
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, RefreshControl } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
 import { useAuthStore } from '../../store/authStore';
 import { consultationApi, PatientConsultationView } from '../../services/api/consultationApi';
 import { notificationApi } from '../../services/api/notificationApi';
@@ -13,23 +13,48 @@ export default function HomeScreen() {
   const [recent, setRecent] = useState<PatientConsultationView | null>(null);
   const [notificationCount, setNotificationCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadData = useCallback(async () => {
     if (!user) return;
-    Promise.all([
-      consultationApi.listPatientConsultations(user.id, 1),
-      notificationApi.getNotifications(user.id),
-    ]).then(([consultations, notifications]) => {
+    try {
+      const [consultations, notifications] = await Promise.all([
+        consultationApi.listPatientConsultations(user.id, 1),
+        notificationApi.getNotifications(user.id),
+      ]);
       setRecent(consultations[0] || null);
       setNotificationCount(notifications.length);
       setError(null);
-    }).catch(err => setError(err instanceof Error ? err.message : 'Portal data unavailable'))
-      .finally(() => setLoading(false));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Portal data unavailable');
+    } finally {
+      setLoading(false);
+    }
   }, [user]);
 
+  useEffect(() => {
+    void loadData();
+    const timer = setInterval(() => {
+      void loadData();
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [loadData]);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await loadData();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   return (
-    <ScrollView className="flex-1 bg-background p-4">
+    <ScrollView
+      className="flex-1 bg-background p-4"
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
+    >
       <View className="flex-row items-center justify-between mb-6">
         <View>
           <Text className="text-2xl font-bold text-textPrimary">Hello, {user?.displayName || 'Patient'}</Text>

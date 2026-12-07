@@ -1,10 +1,16 @@
-import { View, Text, ScrollView, TextInput, TouchableOpacity, KeyboardAvoidingView, Platform, Alert } from 'react-native';
+import { View, Text, ScrollView, TextInput, TouchableOpacity, KeyboardAvoidingView, Platform, Alert, ActivityIndicator } from 'react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { useAuthStore } from '../../../store/authStore';
 import { consultationApi, PatientConsultationView } from '../../../services/api/consultationApi';
 import { useRouter } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../../../constants/colors';
+
+const QUICK_PROMPTS = [
+  'Please explain my latest lab results and whether anything is abnormal.',
+  'Can you review my current active medications and side-effect precautions?',
+  'I would like to check on scheduling a follow-up visit.',
+];
 
 export default function ChatScreen() {
   const [query, setQuery] = useState('');
@@ -56,8 +62,30 @@ export default function ChatScreen() {
       <ScrollView className="flex-1 p-4">
         <View className="bg-card p-4 rounded-xl border border-border mb-4">
           <Text className="text-textPrimary font-semibold mb-2">CarePilot AI Assistant</Text>
-          <Text className="text-textSecondary">Describe your symptoms or ask a question about your health. I will analyze it and prepare a report for your doctor.</Text>
+          <Text className="text-textSecondary text-sm">
+            Describe your symptoms or ask a question about your health. Your message undergoes clinical triage, EHR/medical-knowledge grounding, and clinician review before any response is released.
+          </Text>
+          <View className="flex-row flex-wrap mt-3 gap-2">
+            {QUICK_PROMPTS.map((prompt) => (
+              <TouchableOpacity
+                key={prompt}
+                onPress={() => setQuery(prompt)}
+                className="bg-background border border-border px-3 py-1.5 rounded-full"
+              >
+                <Text className="text-xs text-primary">{prompt}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
         </View>
+
+        {isSubmitting && (
+          <View className="bg-primary/10 border border-primary/30 p-3 rounded-xl mb-4 flex-row items-center">
+            <ActivityIndicator color={COLORS.PRIMARY} size="small" />
+            <Text className="text-primary text-xs font-medium ml-2">
+              Analyzing EHR context, medical knowledge base, and safety triage…
+            </Text>
+          </View>
+        )}
 
         {consultations.length > 0 && (
           <View className="mb-4">
@@ -94,7 +122,7 @@ export default function ChatScreen() {
           multiline
         />
         <TouchableOpacity
-          className="bg-primary h-12 w-12 rounded-xl items-center justify-center"
+          className={`h-12 w-12 rounded-xl items-center justify-center ${!query.trim() || isSubmitting ? 'bg-primary/40' : 'bg-primary'}`}
           onPress={handleSend}
           disabled={!query.trim() || isSubmitting}
         >

@@ -81,6 +81,13 @@ export default function TabLayout() {
           title: 'Documents',
         }} 
       />
+      <Tabs.Screen 
+        name="records/conditions" 
+        options={{ 
+          href: null,
+          title: 'Conditions & Allergies',
+        }} 
+      />
     </Tabs>
   );
 }

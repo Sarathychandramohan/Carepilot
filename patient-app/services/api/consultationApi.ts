@@ -71,6 +71,10 @@ export const consultationApi = {
       threadStatus: string;
       turnCount: number;
       status: string;
+      hasDraft?: boolean;
+      validationStatus?: string | null;
+      isRedFlagOverride?: boolean;
+      emergencyGuidance?: string | null;
       message: string;
     }>('/api/conversations/reply', undefined, {
       params: { conversation_id: conversationId, query_text: queryText },
