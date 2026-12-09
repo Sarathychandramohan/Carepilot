@@ -87,8 +87,45 @@ def _build_login_response(user: User, role: str) -> LoginResponse:
     )
 
 
+def _ensure_local_auth_enabled() -> None:
+    mode = "oidc" if settings.is_production else (settings.auth_mode or "hybrid").strip().lower()
+    if mode == "oidc" or settings.is_production:
+        raise HTTPException(
+            status_code=403,
+            detail="Local password login is disabled; authenticate with Auth0 OIDC.",
+        )
+
+
+@router.get("/config")
+def get_auth_config() -> dict:
+    """Public non-secret discovery config so frontends detect Auth0 OIDC vs local dev mode."""
+    effective_mode = "oidc" if settings.is_production else (settings.auth_mode or "hybrid").strip().lower()
+    return {
+        "auth_mode": effective_mode,
+        "oidc_enabled": settings.oidc_configured,
+        "auth0_domain": (settings.auth0_domain or "").strip() or None,
+        "auth0_audience": (settings.auth0_audience or "").strip() or None,
+        "oidc_issuer": settings.oidc_issuer or None,
+        "local_login_enabled": effective_mode in ("local_dev", "hybrid") and not settings.is_production,
+    }
+
+
+@router.get("/me")
+def get_me(principal: Principal = Depends(get_current_principal)) -> dict:
+    """Return the PostgreSQL-verified principal for the current bearer token (OIDC or local)."""
+    return {
+        "user_id": principal.user_id,
+        "username": principal.username,
+        "full_name": principal.full_name,
+        "role": principal.role,
+        "patient_id": principal.patient_id,
+        "is_clinician": principal.is_clinician,
+    }
+
+
 @router.post("/login", response_model=LoginResponse, dependencies=[Depends(rate_limit("auth_login", 15, 60))])
 def login(req: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
+    _ensure_local_auth_enabled()
     identifier = req.identifier.strip()
     user = db.query(User).filter(
         or_(User.username == identifier, User.email == identifier),
@@ -109,6 +146,7 @@ def login(req: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
 
 @router.post("/refresh", response_model=LoginResponse, dependencies=[Depends(rate_limit("auth_refresh", 30, 60))])
 def refresh_tokens(req: RefreshRequest, db: Session = Depends(get_db)) -> LoginResponse:
+    _ensure_local_auth_enabled()
     user_id, token_ver = decode_refresh_token_claims(req.refresh_token.strip())
     user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
     if not user:
@@ -138,6 +176,7 @@ def update_profile(
 
     password_updated = False
     if req.new_password is not None:
+        _ensure_local_auth_enabled()
         if not req.current_password:
             raise HTTPException(status_code=422, detail="current_password is required to change password")
         if not verify_password(req.current_password, user.password_hash):

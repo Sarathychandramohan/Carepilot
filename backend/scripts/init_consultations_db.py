@@ -17,7 +17,9 @@ import sys
 from pathlib import Path
 
 import psycopg
-from sqlalchemy import text
+from alembic import command as alembic_command
+from alembic.config import Config as AlembicConfig
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +39,7 @@ DDL_STATEMENTS = [
         role          VARCHAR(50),
         created_at    TIMESTAMP DEFAULT (now() AT TIME ZONE 'UTC'),
         password_hash VARCHAR(255),
+        oidc_subject  VARCHAR(255) UNIQUE,
         patient_id    VARCHAR(36),
         is_active     BOOLEAN NOT NULL DEFAULT TRUE,
         token_version INTEGER NOT NULL DEFAULT 1
@@ -289,14 +292,26 @@ def _sync_initial_portal_rows() -> None:
         print(f"[init_consultations_db] Synced users={copied_users}, portal_consultations={copied_consults}, replies={copied_replies}")
 
 
+def _run_alembic_migrations() -> None:
+    alembic_cfg = AlembicConfig(str(PROJECT_ROOT / "alembic.ini"))
+    insp = inspect(engine)
+    existing_tables = set(insp.get_table_names())
+
+    # Bootstrap pre-Alembic databases cleanly without losing data
+    if "alembic_version" not in existing_tables and "consultations" in existing_tables:
+        user_cols = {c["name"] for c in insp.get_columns("users")} if "users" in existing_tables else set()
+        appt_cols = {c["name"] for c in insp.get_columns("appointments")} if "appointments" in existing_tables else set()
+        if {"oidc_subject"}.issubset(user_cols) and {"ai_suggested_start_at", "patient_suggested_start_at"}.issubset(appt_cols):
+            alembic_command.stamp(alembic_cfg, "0002_scheduling_and_oidc_subject")
+        else:
+            alembic_command.stamp(alembic_cfg, "0001_consultations_baseline")
+
+    alembic_command.upgrade(alembic_cfg, "head")
+
+
 def main() -> None:
     _ensure_database_exists()
-    with engine.begin() as conn:
-        for ddl in DDL_STATEMENTS:
-            conn.execute(text(ddl))
-        # Ensure new appointment columns exist even on pre-created consultations DBs
-        conn.execute(text("ALTER TABLE appointments ADD COLUMN IF NOT EXISTS ai_suggested_start_at TIMESTAMPTZ"))
-        conn.execute(text("ALTER TABLE appointments ADD COLUMN IF NOT EXISTS patient_suggested_start_at TIMESTAMPTZ"))
+    _run_alembic_migrations()
     _sync_initial_portal_rows()
 
 

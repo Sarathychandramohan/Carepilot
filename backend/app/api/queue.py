@@ -49,7 +49,9 @@ async def get_queue(
         raise HTTPException(status_code=422, detail=f"Invalid status filter '{status}'")
 
     filters = [Consultation.is_eval == False]
-    if normalized_status != "all":
+    if normalized_status == "awaiting_doctor":
+        filters.append(Consultation.thread_status.in_(["awaiting_doctor", "processing"]))
+    elif normalized_status != "all":
         filters.append(Consultation.thread_status == normalized_status)
     if ablation_arm:
         filters.append(Consultation.ablation_arm == ablation_arm)
@@ -156,6 +158,7 @@ async def get_queue_stats(
         text("""
             SELECT
                 COUNT(*)                                               AS total_pending,
+                SUM(CASE WHEN thread_status = 'processing' THEN 1 ELSE 0 END) AS processing_count,
                 SUM(CASE WHEN is_high_priority THEN 1 ELSE 0 END)     AS high_priority,
                 SUM(CASE WHEN is_red_flag_override THEN 1 ELSE 0 END) AS red_flag_overrides,
                 SUM(CASE WHEN ai_draft_json IS NOT NULL THEN 1 ELSE 0 END) AS has_draft,
@@ -164,7 +167,7 @@ async def get_queue_stats(
                 SUM(CASE WHEN validation_status = 'passed_with_outlier_caveat' THEN 1 ELSE 0 END) AS status_outlier_caveat,
                 SUM(CASE WHEN validation_status = 'manual_required' THEN 1 ELSE 0 END)          AS status_manual
             FROM consultations
-            WHERE thread_status = 'awaiting_doctor' AND is_eval = FALSE
+            WHERE thread_status IN ('awaiting_doctor', 'processing') AND is_eval = FALSE
         """)
     ).fetchone()
 
@@ -172,7 +175,7 @@ async def get_queue_stats(
         text("""
             SELECT ablation_arm, COUNT(*) AS count
             FROM consultations
-            WHERE thread_status = 'awaiting_doctor' AND is_eval = FALSE
+            WHERE thread_status IN ('awaiting_doctor', 'processing') AND is_eval = FALSE
             GROUP BY ablation_arm
             ORDER BY count DESC
         """)
@@ -180,6 +183,7 @@ async def get_queue_stats(
 
     return {
         "total_pending": result.total_pending or 0,
+        "processing_count": result.processing_count or 0,
         "high_priority": result.high_priority or 0,
         "red_flag_overrides": result.red_flag_overrides or 0,
         "has_draft": result.has_draft or 0,

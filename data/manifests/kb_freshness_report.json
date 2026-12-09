@@ -1,0 +1,56 @@
+{
+  "audited_at": "2026-12-08T17:47:36.699393Z",
+  "total_tracked_documents": 1050,
+  "stale_count": 0,
+  "fresh_count": 1050,
+  "guideline_sla_days": 180,
+  "patient_ed_sla_days": 365,
+  "by_source": {
+    "ADA": {
+      "total": 2,
+      "fresh": 2,
+      "stale": 0
+    },
+    "ACC/AHA": {
+      "total": 2,
+      "fresh": 2,
+      "stale": 0
+    },
+    "KDIGO": {
+      "total": 1,
+      "fresh": 1,
+      "stale": 0
+    },
+    "MedlinePlus": {
+      "total": 464,
+      "fresh": 464,
+      "stale": 0
+    },
+    "WHO": {
+      "total": 2,
+      "fresh": 2,
+      "stale": 0
+    },
+    "NIDDK": {
+      "total": 7,
+      "fresh": 7,
+      "stale": 0
+    },
+    "openFDA / DailyMed": {
+      "total": 105,
+      "fresh": 105,
+      "stale": 0
+    },
+    "MedlinePlus (NIH/NLM)": {
+      "total": 420,
+      "fresh": 420,
+      "stale": 0
+    },
+    "openFDA": {
+      "total": 47,
+      "fresh": 47,
+      "stale": 0
+    }
+  },
+  "stale_documents": []
+}

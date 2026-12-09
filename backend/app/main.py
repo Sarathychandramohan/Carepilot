@@ -1,9 +1,12 @@
 import datetime
+import hmac
 import json
+import time
 import urllib.request
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import FastAPI, HTTPException, Depends, Query
+from fastapi import FastAPI, HTTPException, Depends, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from typing import Optional
 
@@ -22,6 +25,15 @@ def _iso_utc(dt: object) -> Optional[str]:
         return dt.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
     return str(dt)
 from backend.app.core.settings import settings
+from backend.app.core.job_queue import enqueue_pipeline_job, publish_queue_event
+from backend.app.core.phi_logging import configure_phi_safe_logging
+from backend.app.core.secrets import apply_runtime_secrets, validate_production_security
+from backend.app.core.telemetry import (
+    HTTP_REQUEST_DURATION_SECONDS,
+    HTTP_REQUESTS_TOTAL,
+    get_tracer,
+    render_prometheus_metrics,
+)
 from backend.app.core.llm import DEFAULT_OLLAMA_URL
 from backend.app.pipeline.redflag import evaluate_red_flags
 from backend.app.pipeline.orchestrator import run_followup_pipeline
@@ -43,20 +55,69 @@ from backend.app.api.analytics import router as analytics_router
 from backend.app.api.realtime import router as realtime_router
 from backend.app.api.documents import router as documents_router
 from backend.app.api.kb import router as kb_router
+from backend.app.api.ehr_fhir import router as ehr_fhir_router
+
+configure_phi_safe_logging()
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    apply_runtime_secrets(settings)
+    validate_production_security(settings)
+    configure_phi_safe_logging()
+    get_tracer()
+    yield
+
 
 # FastAPI application for CarePilot AI Pipeline and Clinical Services
 app = FastAPI(
     title="CarePilot AI Backend Pipeline",
     description="REST API for Human-in-the-loop clinical RAG pipeline, multi-turn threading, report trends & appointment scheduling",
-    version="2.0.0"
+    version="2.0.0",
+    lifespan=_lifespan,
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    started = time.perf_counter()
+    response = await call_next(request)
+    elapsed = max(0.0, time.perf_counter() - started)
+    if settings.metrics_enabled and request.url.path != "/metrics":
+        route = request.scope.get("route")
+        path_tpl = getattr(route, "path", None) or request.url.path
+        HTTP_REQUESTS_TOTAL.labels(
+            method=request.method,
+            path_template=path_tpl,
+            status_code=str(response.status_code),
+        ).inc()
+        HTTP_REQUEST_DURATION_SECONDS.labels(
+            method=request.method,
+            path_template=path_tpl,
+        ).observe(elapsed)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").lower()
+    if settings.enforce_https_headers and (
+        settings.is_production or request.url.scheme == "https" or forwarded_proto == "https"
+    ):
+        response.headers.setdefault(
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains; preload",
+        )
+    return response
+
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
 )
 
 # Pillar B Routers
@@ -70,6 +131,22 @@ app.include_router(analytics_router)
 app.include_router(realtime_router)
 app.include_router(documents_router)
 app.include_router(kb_router)
+app.include_router(ehr_fhir_router)
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics(request: Request, db: Session = Depends(get_db)) -> Response:
+    """Expose Prometheus telemetry (latency, NLI rates, red flags, worker queue depth)."""
+    if not settings.metrics_enabled:
+        raise HTTPException(status_code=404, detail="Metrics endpoint disabled")
+    metrics_token = (getattr(settings, "metrics_auth_token", "") or "").strip()
+    if metrics_token:
+        auth_header = (request.headers.get("authorization") or "").strip()
+        supplied = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        if not supplied or not hmac.compare_digest(supplied, metrics_token):
+            raise HTTPException(status_code=401, detail="Metrics bearer token required")
+    payload, content_type = render_prometheus_metrics(db)
+    return Response(content=payload, media_type=content_type)
 
 
 @app.get("/health")
@@ -94,8 +171,9 @@ def health_check(
 
     llm_reachable = False
     llm_model = None
+    ollama_url = (settings.ollama_base_url or DEFAULT_OLLAMA_URL).rstrip("/")
     try:
-        with urllib.request.urlopen(f"{DEFAULT_OLLAMA_URL}/api/tags", timeout=1) as resp:
+        with urllib.request.urlopen(f"{ollama_url}/api/tags", timeout=1) as resp:
             tags = json.loads(resp.read().decode("utf-8"))
             models = [m.get("name") for m in tags.get("models", []) if m.get("name")]
             llm_model = models[0] if models else None
@@ -107,7 +185,10 @@ def health_check(
     bm25_path = Path(settings.bm25_index_path)
     if not bm25_path.is_absolute():
         bm25_path = project_root / bm25_path
-    kb_index_ready = bm25_path.exists() and (project_root / "rag_knowledge" / "chroma_db").is_dir()
+    chroma_dir = Path(settings.chroma_persist_dir) if getattr(settings, "chroma_persist_dir", "") else (project_root / "rag_knowledge" / "chroma_db")
+    if not chroma_dir.is_absolute():
+        chroma_dir = project_root / chroma_dir
+    kb_index_ready = bm25_path.exists() and chroma_dir.is_dir()
     classifiers_ready = (
         (project_root / "backend" / "models" / "intent_classifier.pkl").exists()
         and (project_root / "backend" / "models" / "urgency_classifier.pkl").exists()
@@ -282,6 +363,13 @@ def post_thread_reply(
         consultation.skip_reason = "emergency"
         db.commit()
         db.refresh(consultation)
+        publish_queue_event({
+            "type": "consultation_updated",
+            "consultation_id": consultation.id,
+            "thread_status": consultation.thread_status,
+            "is_high_priority": True,
+            "is_red_flag_override": True,
+        })
     else:
         prior_rows = (
             db.query(ConsultationReply)
@@ -292,14 +380,39 @@ def post_thread_reply(
         history = [{"role": "patient", "content": consultation.query_text}] + [
             {"role": r.sender_role, "content": r.content} for r in prior_rows[:-1]
         ]
-        try:
-            consultation = run_followup_pipeline(consultation, cleaned, history, db, ehr_db=ehr_db)
-        except Exception:
+        exec_mode = (getattr(settings, "pipeline_execution_mode", "inline") or "inline").strip().lower()
+        if exec_mode == "async":
+            consultation.thread_status = "processing"
+            consultation.validation_status = "pending"
             consultation.ai_draft_json = None
-            consultation.validation_status = "manual_required"
-            consultation.skip_reason = "followup_pipeline_failed"
             db.commit()
             db.refresh(consultation)
+            enqueue_pipeline_job({
+                "job_type": "followup",
+                "consultation_id": consultation.id,
+                "followup_text": cleaned,
+                "history": history,
+            })
+            publish_queue_event({
+                "type": "consultation_queued",
+                "consultation_id": consultation.id,
+                "thread_status": consultation.thread_status,
+            })
+        else:
+            try:
+                consultation = run_followup_pipeline(consultation, cleaned, history, db, ehr_db=ehr_db)
+            except Exception:
+                consultation.ai_draft_json = None
+                consultation.validation_status = "manual_required"
+                consultation.skip_reason = "followup_pipeline_failed"
+                db.commit()
+                db.refresh(consultation)
+            publish_queue_event({
+                "type": "consultation_updated",
+                "consultation_id": consultation.id,
+                "thread_status": consultation.thread_status,
+                "has_draft": consultation.ai_draft_json is not None,
+            })
 
     reply_count = (
         db.query(ConsultationReply)

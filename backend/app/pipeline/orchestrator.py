@@ -28,12 +28,19 @@ from backend.app.pipeline.normalize import normalize_query_concepts
 from backend.app.pipeline.classify import classify_intent, classify_urgency
 from backend.app.pipeline.retrieve_ehr import retrieve_ehr, EHRChunk
 from backend.app.pipeline.retrieve_kb import retrieve_kb, KBChunk
+from backend.app.pipeline.extract_document import retrieve_patient_document_chunks
 from backend.app.pipeline.detect_context_gaps import run_d17_checks
 from backend.app.pipeline.generate import (
     generate_draft, load_edit_memory, compute_consultation_edit_weight,
     EDIT_CATEGORIES_TEMPLATE,
 )
-from backend.app.pipeline.validate import validate_draft
+from backend.app.pipeline.validate import get_effective_nli_thresholds, validate_draft
+from backend.app.core.telemetry import (
+    record_llm_latency,
+    record_pipeline_outcome,
+    record_redflag,
+    start_span,
+)
 from backend.app.db.models_v3 import Consultation
 
 
@@ -57,8 +64,15 @@ def _build_retrieval_trace(
         "is_dual_intent": is_dual_intent,
         "secondary_intent": secondary_intent,
         "kb_rrf_top_chunks": [
-            {"chunk_id": c.chunk_id, "score_rrf": c.score_rrf} for c in kb_chunks
+            {
+                "chunk_id": c.chunk_id,
+                "score_rrf": c.score_rrf,
+                "score_rerank": getattr(c, "score_rerank", 0.0),
+                "is_stale": bool(getattr(c, "is_stale", False)),
+            }
+            for c in kb_chunks
         ],
+        "kb_stale_chunk_count": sum(1 for c in kb_chunks if getattr(c, "is_stale", False)),
     }
 
 
@@ -114,6 +128,12 @@ def _finalize_manual_required(
     db.add(consultation)
     db.commit()
     db.refresh(consultation)
+    record_pipeline_outcome(
+        ablation_arm=consultation.ablation_arm,
+        validation_status=consultation.validation_status,
+        is_red_flag_override=bool(getattr(consultation, "is_red_flag_override", False)),
+        skip_reason=reason,
+    )
     return consultation
 
 
@@ -131,6 +151,12 @@ def _finalize_emergency(
     db.add(consultation)
     db.commit()
     db.refresh(consultation)
+    record_pipeline_outcome(
+        ablation_arm=consultation.ablation_arm,
+        validation_status=consultation.validation_status,
+        is_red_flag_override=True,
+        skip_reason="emergency",
+    )
     return consultation
 
 
@@ -166,6 +192,7 @@ def _run_clinical_stages(
     consultation.redflag_hit_type = redflag.get("hit_type", "none")
     consultation.redflag_category = redflag.get("primary_category")
     consultation.redflag_soft_hits = redflag.get("soft_hits", [])
+    record_redflag(consultation.redflag_hit_type)
     consultation.is_red_flag_override = bool(
         getattr(consultation, "is_red_flag_override", False) or redflag.get("has_firm_hit", False)
     )
@@ -246,6 +273,14 @@ def _run_clinical_stages(
                 secondary_intent=intent_result.get("secondary_intent"),
                 is_dual_intent=intent_result.get("is_dual_intent", False),
             )
+            doc_chunks = retrieve_patient_document_chunks(
+                patient_id=patient_id,
+                query_text=query_text,
+                normalized_concepts=resolved_concepts,
+                consult_db=db,
+            )
+            if doc_chunks:
+                ehr_chunks.extend(doc_chunks)
         except Exception:
             consultation.ai_draft_json = None
             return _finalize_manual_required(consultation, "ehr_retrieval_failed", db)
@@ -313,16 +348,17 @@ def _run_clinical_stages(
         prompt_query = f"Conversation history:\n{recent_turns}\n\nLatest patient follow-up: {query_text}"
 
     try:
-        draft = generate_draft(
-            patient=patient_ctx,
-            ehr_chunks=ehr_chunks,
-            kb_chunks=kb_chunks,
-            query_text=prompt_query,
-            intent=consultation.intent,
-            urgency_final=urgency_final,
-            ablation_config=ablation_config,
-            edit_memory_records=edit_memory_records,
-        )
+        with start_span("carepilot.b4_generate", {"ablation_arm": ablation_config}):
+            draft = generate_draft(
+                patient=patient_ctx,
+                ehr_chunks=ehr_chunks,
+                kb_chunks=kb_chunks,
+                query_text=prompt_query,
+                intent=consultation.intent,
+                urgency_final=urgency_final,
+                ablation_config=ablation_config,
+                edit_memory_records=edit_memory_records,
+            )
     except Exception:
         consultation.ai_draft_json = None
         return _finalize_manual_required(consultation, "generation_service_failed", db)
@@ -336,6 +372,7 @@ def _run_clinical_stages(
     consultation.llm_model = draft.llm_model
     consultation.generation_latency_ms = draft.generation_latency_ms
     consultation.llm_urgency_self_reported = draft.urgency_assessment
+    record_llm_latency(draft.llm_model, ablation_config, draft.generation_latency_ms)
 
     # Resolve urgency_final for no_classifier arm
     if ablation_config == "no_classifier" and urgency_final is None:
@@ -346,17 +383,19 @@ def _run_clinical_stages(
     consultation.urgency_final = urgency_final or "routine"
 
     # ── B5: Faithfulness validation ───────────────────────────────────────────
-    try:
-        validation = validate_draft(
-            draft, ehr_chunks, kb_chunks,
-            coverage_threshold=settings.faithfulness_threshold,
-            nli_pass_threshold=settings.nli_pass_threshold,
-            nli_warn_threshold=settings.nli_warn_threshold,
-            contradiction_ceiling=settings.contradiction_ceiling,
-        )
-    except Exception:
-        consultation.ai_draft_json = None
-        return _finalize_manual_required(consultation, "validation_service_failed", db)
+    with start_span("carepilot.b5_validate", {"ablation_arm": ablation_config}):
+        try:
+            effective_thresholds = get_effective_nli_thresholds()
+            validation = validate_draft(
+                draft, ehr_chunks, kb_chunks,
+                coverage_threshold=settings.faithfulness_threshold,
+                nli_pass_threshold=effective_thresholds["nli_pass_threshold"],
+                nli_warn_threshold=effective_thresholds["nli_warn_threshold"],
+                contradiction_ceiling=effective_thresholds["contradiction_ceiling"],
+            )
+        except Exception:
+            consultation.ai_draft_json = None
+            return _finalize_manual_required(consultation, "validation_service_failed", db)
 
     consultation.faithfulness_score = validation.citation_coverage
     consultation.faithfulness_details = {"per_sentence": validation.per_sentence}
@@ -375,6 +414,76 @@ def _run_clinical_stages(
     consultation.updated_at = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
     db.add(consultation)
+    db.commit()
+    db.refresh(consultation)
+    record_pipeline_outcome(
+        ablation_arm=consultation.ablation_arm,
+        validation_status=consultation.validation_status,
+        is_red_flag_override=bool(getattr(consultation, "is_red_flag_override", False)),
+    )
+    return consultation
+
+
+def enqueue_consultation_receipt(
+    patient_id: str,
+    query_text: str,
+    db: Session,
+    *,
+    ablation_config: str = "full",
+    edit_memory: bool = False,
+    is_eval: bool = False,
+) -> Consultation:
+    """
+    Fast synchronous B1 receipt + deterministic red-flag pre-check for async execution.
+
+    - Firm red flags fail closed immediately (`thread_status='awaiting_doctor'`, urgent).
+    - Non-red-flag queries persist as `thread_status='processing'`, `validation_status='pending'`
+      so B2->B5 execute out-of-band in the background worker without blocking FastAPI.
+    """
+    if ablation_config == "no_classifier" and not is_eval:
+        raise PermissionError(
+            "Ablation arm 'no_classifier' requires explicit evaluation authorization (is_eval=True)."
+        )
+
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    consultation = Consultation(
+        id=str(uuid.uuid4()),
+        patient_id=patient_id,
+        query_text=query_text,
+        query_received_at=now,
+        ablation_arm=ablation_config,
+        retrieval_config=ablation_config,
+        prompt_version="v1",
+        is_eval=is_eval,
+        edit_memory_used=edit_memory,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(consultation)
+    db.flush()
+
+    try:
+        redflag = evaluate_red_flags(query_text)
+    except Exception:
+        consultation.ai_draft_json = None
+        consultation.urgency_final = "urgent"
+        consultation.is_high_priority = True
+        return _finalize_manual_required(consultation, "redflag_check_failed", db)
+
+    consultation.redflag_hit_type = redflag.get("hit_type", "none")
+    consultation.redflag_category = redflag.get("primary_category")
+    consultation.redflag_soft_hits = redflag.get("soft_hits", [])
+    consultation.is_red_flag_override = bool(redflag.get("has_firm_hit", False))
+    record_redflag(consultation.redflag_hit_type)
+
+    if consultation.is_red_flag_override:
+        consultation.ai_draft_json = None
+        consultation.urgency_final = "urgent"
+        consultation.urgency_agreement = "redflag_upgraded"
+        return _finalize_emergency(consultation, redflag, db)
+
+    consultation.thread_status = "processing"
+    consultation.validation_status = "pending"
     db.commit()
     db.refresh(consultation)
     return consultation

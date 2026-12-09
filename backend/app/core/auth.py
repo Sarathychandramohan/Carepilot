@@ -14,8 +14,11 @@ import json
 import secrets
 from dataclasses import dataclass
 
+import jwt
+from jwt import PyJWKClient
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.core.settings import settings
@@ -24,6 +27,7 @@ from backend.app.db.session import get_db
 
 _bearer = HTTPBearer(auto_error=False)
 CLINICIAN_ROLES = frozenset({"doctor", "clinician", "physician"})
+_JWK_CLIENTS: dict[str, PyJWKClient] = {}
 
 
 @dataclass(frozen=True)
@@ -60,10 +64,10 @@ def verify_password(password: str, encoded: str | None) -> bool:
 
 
 def hash_password(password: str) -> str:
-    """Hash a password in the PBKDF2-SHA256 format expected by verify_password."""
+    """Hash a password using PBKDF2-SHA256 (600,000 iterations, OWASP recommended)."""
     salt = secrets.token_hex(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000).hex()
-    return f"pbkdf2:sha256:100000${salt}${digest}"
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 600_000).hex()
+    return f"pbkdf2:sha256:600000${salt}${digest}"
 
 
 def _b64encode(data: bytes) -> str:
@@ -173,6 +177,130 @@ def decode_refresh_token_claims(token: str, *, now: dt.datetime | None = None) -
     return int(payload["sub"]), int(payload.get("ver", 1))
 
 
+def _get_jwk_client(jwks_uri: str) -> PyJWKClient:
+    client = _JWK_CLIENTS.get(jwks_uri)
+    if client is None:
+        client = PyJWKClient(jwks_uri, cache_jwk_set=True, lifespan=300)
+        _JWK_CLIENTS[jwks_uri] = client
+    return client
+
+
+def _token_alg(token: str) -> str:
+    try:
+        header = jwt.get_unverified_header(token)
+        return str(header.get("alg") or "").upper()
+    except Exception:
+        return ""
+
+
+def verify_oidc_access_token(token: str) -> dict:
+    """
+    Verify an external Auth0 / OIDC JWT access token via cached JWKS.
+    Validates RS256 signature, issuer, audience, expiration, and subject.
+    """
+    if not settings.oidc_configured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="OIDC authentication is not configured",
+        )
+    try:
+        jwk_client = _get_jwk_client(settings.oidc_jwks_uri)
+        signing_key = jwk_client.get_signing_key_from_jwt(token)
+        claims = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=settings.oidc_algorithms_list,
+            audience=settings.auth0_audience,
+            issuer=settings.oidc_issuer,
+            options={"require": ["exp", "iss", "sub"]},
+        )
+        return dict(claims)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired OIDC access token",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+
+def _resolve_oidc_user(claims: dict, db: Session) -> User | None:
+    sub = str(claims.get("sub") or "").strip()
+    if not sub:
+        return None
+    user = db.query(User).filter(User.oidc_subject == sub, User.is_active.is_(True)).first()
+    if user:
+        return user
+
+    email_verified = claims.get("email_verified")
+    raw_email = (
+        claims.get("email")
+        or claims.get("https://carepilot.health/email")
+        or claims.get("https://carepilot.ai/email")
+    )
+    if isinstance(raw_email, str) and raw_email.strip() and email_verified is True:
+        norm_email = raw_email.strip().lower()
+        candidate = (
+            db.query(User)
+            .filter(func.lower(User.email) == norm_email, User.is_active.is_(True))
+            .first()
+        )
+        if candidate and not getattr(candidate, "oidc_subject", None):
+            candidate.oidc_subject = sub
+            db.commit()
+            db.refresh(candidate)
+            return candidate
+    return None
+
+
+def resolve_principal_from_token(token: str, db: Session) -> Principal:
+    """
+    Validate bearer token according to AUTH_MODE / APP_ENV and load the
+    authoritative Principal record from PostgreSQL.
+    """
+    effective_mode = "oidc" if settings.is_production else (settings.auth_mode or "hybrid").strip().lower()
+    if effective_mode not in {"oidc", "local_dev", "hybrid"}:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Invalid AUTH_MODE configuration",
+        )
+
+    alg = _token_alg(token)
+    use_oidc = False
+    if effective_mode == "oidc":
+        use_oidc = True
+    elif effective_mode == "hybrid" and settings.oidc_configured and alg.startswith(("RS", "ES", "PS")):
+        use_oidc = True
+
+    if use_oidc:
+        claims = verify_oidc_access_token(token)
+        user = _resolve_oidc_user(claims, db)
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Authenticated identity is not linked to an active CarePilot account",
+            )
+    else:
+        user_id, token_ver = decode_access_token_claims(token)
+        user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
+        if not user:
+            raise HTTPException(status_code=401, detail="Invalid or inactive account")
+        if int(getattr(user, "token_version", 1) or 1) != token_ver:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Token has been revoked",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    role = (user.role or "").strip().lower()
+    if role not in CLINICIAN_ROLES and role != "patient":
+        raise HTTPException(status_code=403, detail="Account role is not authorized")
+    if role == "patient" and not user.patient_id:
+        raise HTTPException(status_code=403, detail="Patient account is not linked to a patient record")
+    return Principal(user.id, user.username, role, user.patient_id, user.full_name)
+
+
 def get_current_principal(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
     db: Session = Depends(get_db),
@@ -183,22 +311,7 @@ def get_current_principal(
             detail="Authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    user_id, token_ver = decode_access_token_claims(credentials.credentials)
-    user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
-    if not user:
-        raise HTTPException(status_code=401, detail="Invalid or inactive account")
-    if int(getattr(user, "token_version", 1) or 1) != token_ver:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token has been revoked",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    role = (user.role or "").strip().lower()
-    if role not in CLINICIAN_ROLES and role != "patient":
-        raise HTTPException(status_code=403, detail="Account role is not authorized")
-    if role == "patient" and not user.patient_id:
-        raise HTTPException(status_code=403, detail="Patient account is not linked to a patient record")
-    return Principal(user.id, user.username, role, user.patient_id, user.full_name)
+    return resolve_principal_from_token(credentials.credentials, db)
 
 
 def require_clinician(principal: Principal = Depends(get_current_principal)) -> Principal:

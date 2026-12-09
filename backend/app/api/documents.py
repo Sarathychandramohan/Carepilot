@@ -5,25 +5,47 @@ Authorized patient document upload, listing, and download endpoints.
 """
 from __future__ import annotations
 
+import logging
 import base64
 import datetime
+import hashlib
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.app.core.auth import Principal, authorize_patient, get_current_principal
+from backend.app.core.malware_scan import (
+    MalwareDetectedError,
+    MalwareScannerUnavailableError,
+    scan_document_bytes,
+)
+from backend.app.core.object_storage import (
+    delete_document_object,
+    generate_presigned_download_url,
+    load_document_bytes,
+    store_document_bytes,
+)
 from backend.app.core.rate_limit import rate_limit
+from backend.app.core.settings import settings
 from backend.app.db.models_v3 import PatientDocument
 from backend.app.db.session import get_db
+from backend.app.pipeline.extract_document import extract_document_text
 
 router = APIRouter(prefix="/api/patient", tags=["Patient Documents"])
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-UPLOAD_ROOT = (PROJECT_ROOT / "data" / "uploads").resolve()
+
+
+def _get_upload_root() -> Path:
+    configured = Path(settings.upload_dir) if getattr(settings, "upload_dir", "") else (PROJECT_ROOT / "data" / "uploads")
+    if not configured.is_absolute():
+        configured = PROJECT_ROOT / configured
+    return configured.resolve()
 MAX_DOCUMENT_BYTES = 10 * 1024 * 1024  # 10 MB
 ALLOWED_EXTENSIONS = frozenset({".pdf", ".png", ".jpg", ".jpeg", ".txt", ".csv"})
 ALLOWED_CATEGORIES = frozenset({"lab_report", "prescription", "imaging", "insurance", "other"})
@@ -43,6 +65,11 @@ class DocumentOut(BaseModel):
     contentType: str
     category: str
     sizeBytes: int
+    storageBackend: str = "local"
+    sha256Checksum: str | None = None
+    scanStatus: str = "clean"
+    extractionStatus: str = "pending"
+    hasExtractedText: bool = False
     createdAt: str
 
 
@@ -62,6 +89,11 @@ def _to_out(row: PatientDocument) -> DocumentOut:
         contentType=row.content_type,
         category=row.category,
         sizeBytes=row.size_bytes,
+        storageBackend=getattr(row, "storage_backend", None) or "local",
+        sha256Checksum=getattr(row, "sha256_checksum", None),
+        scanStatus=getattr(row, "scan_status", None) or "clean",
+        extractionStatus=getattr(row, "extraction_status", None) or "pending",
+        hasExtractedText=bool(getattr(row, "extracted_text", None)),
         createdAt=_iso_utc(row.created_at),
     )
 
@@ -121,24 +153,50 @@ def upload_patient_document(
     if len(raw_bytes) > MAX_DOCUMENT_BYTES:
         raise HTTPException(status_code=413, detail="Document exceeds 10 MB limit")
 
-    doc_id = str(uuid.uuid4())
-    patient_dir = (UPLOAD_ROOT / Path(patient_id).name).resolve()
-    patient_dir.relative_to(UPLOAD_ROOT)
-    patient_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        scan = scan_document_bytes(raw_bytes, ext)
+    except MalwareDetectedError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except MalwareScannerUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
-    disk_path = (patient_dir / f"{doc_id}{ext}").resolve()
-    disk_path.relative_to(patient_dir)
-    disk_path.write_bytes(raw_bytes)
+    doc_id = str(uuid.uuid4())
+    content_type = req.content_type.strip() or "application/octet-stream"
+    stored = store_document_bytes(
+        patient_id=patient_id,
+        doc_id=doc_id,
+        ext=ext,
+        data=raw_bytes,
+        content_type=content_type,
+        upload_root=_get_upload_root(),
+        metadata={
+            "patient_id": patient_id,
+            "category": category,
+            "scan_status": scan.status,
+            "scan_engine": scan.engine,
+        },
+    )
+
+    extraction = extract_document_text(raw_bytes, ext)
 
     row = PatientDocument(
         id=doc_id,
         patient_id=patient_id,
         uploaded_by_user_id=principal.user_id,
         filename=safe_name,
-        content_type=req.content_type.strip() or "application/octet-stream",
+        content_type=content_type,
         category=category,
         size_bytes=len(raw_bytes),
-        storage_path=str(disk_path),
+        storage_backend=stored.storage_backend,
+        storage_path=stored.storage_path,
+        sha256_checksum=stored.sha256_checksum,
+        scan_status=scan.status,
+        scan_engine=scan.engine,
+        scanned_at=scan.scanned_at,
+        extracted_text=extraction.text or None,
+        extraction_status=extraction.status,
+        extraction_engine=extraction.engine,
+        extracted_at=extraction.extracted_at,
         created_at=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
     )
     db.add(row)
@@ -151,6 +209,7 @@ def upload_patient_document(
 def download_patient_document(
     patient_id: str,
     document_id: str,
+    presign: bool = Query(default=False, description="Return short-lived signed URL when backed by S3/GCS"),
     db: Session = Depends(get_db),
     principal: Principal = Depends(get_current_principal),
 ):
@@ -163,17 +222,107 @@ def download_patient_document(
     if not row:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    disk_path = Path(row.storage_path).resolve()
+    if (getattr(row, "scan_status", "clean") or "clean") != "clean":
+        raise HTTPException(
+            status_code=423,
+            detail=f"Document download blocked because scan_status='{row.scan_status}'",
+        )
+
+    backend = getattr(row, "storage_backend", None) or "local"
+    if presign and backend in ("s3", "gcs"):
+        signed_url = generate_presigned_download_url(
+            storage_backend=backend,
+            storage_path=row.storage_path,
+            filename=row.filename,
+        )
+        if signed_url:
+            return JSONResponse({"downloadUrl": signed_url, "expiresSeconds": 120})
+
     try:
-        disk_path.relative_to(UPLOAD_ROOT)
+        data = load_document_bytes(
+            storage_backend=backend,
+            storage_path=row.storage_path,
+            upload_root=_get_upload_root(),
+        )
     except ValueError:
         raise HTTPException(status_code=403, detail="Invalid document storage path")
-
-    if not disk_path.is_file():
+    except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Document file is missing from storage")
 
-    return FileResponse(
-        path=str(disk_path),
+    expected_hash = getattr(row, "sha256_checksum", None)
+    if expected_hash and hashlib.sha256(data).hexdigest() != expected_hash:
+        raise HTTPException(status_code=409, detail="Stored document failed SHA-256 integrity verification")
+
+    safe_filename = Path(row.filename).name.replace('"', "")
+    return Response(
+        content=data,
         media_type=row.content_type,
-        filename=row.filename,
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )
+
+
+@router.delete("/{patient_id}/documents/{document_id}")
+def delete_patient_document(
+    patient_id: str,
+    document_id: str,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    authorize_patient(principal, patient_id)
+    row = (
+        db.query(PatientDocument)
+        .filter(PatientDocument.id == document_id, PatientDocument.patient_id == patient_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    backend = getattr(row, "storage_backend", None) or "local"
+    try:
+        delete_document_object(
+            storage_backend=backend,
+            storage_path=row.storage_path,
+            upload_root=_get_upload_root(),
+        )
+    except Exception as exc:
+        logger.warning(
+            "Failed to delete stored document object '%s' (%s): %s",
+            row.storage_path,
+            backend,
+            exc,
+        )
+    db.delete(row)
+    db.commit()
+    return {"deleted": True, "id": document_id}
+
+
+@router.get("/{patient_id}/documents/{document_id}/extracted-text")
+def get_extracted_document_text(
+    patient_id: str,
+    document_id: str,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    """Return safely extracted text preview and status for RAG-indexed patient uploads."""
+    authorize_patient(principal, patient_id)
+    row = (
+        db.query(PatientDocument)
+        .filter(PatientDocument.id == document_id, PatientDocument.patient_id == patient_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if (getattr(row, "scan_status", "clean") or "clean") != "clean":
+        raise HTTPException(status_code=423, detail=f"Blocked because scan_status='{row.scan_status}'")
+    return {
+        "id": row.id,
+        "patientId": row.patient_id,
+        "filename": row.filename,
+        "extractionStatus": getattr(row, "extraction_status", "pending"),
+        "extractionEngine": getattr(row, "extraction_engine", None),
+        "extractedAt": _iso_utc(getattr(row, "extracted_at", None)) if getattr(row, "extracted_at", None) else None,
+        "extractedText": getattr(row, "extracted_text", None) or "",
+    }

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from backend.app.core.auth import Principal, require_clinician
 from backend.app.db.models_v3 import KBDocument, KBSnapshot
 from backend.app.db.session import get_ehr_db
+from backend.app.pipeline.kb_freshness import audit_kb_freshness, load_guidelines_manifest
 
 router = APIRouter(prefix="/api/kb", tags=["Medical Knowledge Base Citations"])
 
@@ -108,3 +109,20 @@ def get_kb_document(
         "sha256": row.sha256,
         "retrieved_at": str(row.retrieved_at),
     }
+
+
+@router.get("/freshness", response_model=dict)
+def get_kb_freshness_report(
+    db: Session = Depends(get_ehr_db),
+    _principal: Principal = Depends(require_clinician),
+) -> dict:
+    """Return automated corpus freshness SLA report across guidelines and KB documents."""
+    return audit_kb_freshness(db)
+
+
+@router.get("/guidelines", response_model=dict)
+def list_clinical_guidelines(
+    _principal: Principal = Depends(require_clinician),
+) -> dict:
+    """Return dated clinical practice guidelines manifest (ADA, ACC/AHA, KDIGO)."""
+    return load_guidelines_manifest()

@@ -43,17 +43,34 @@ def sha256_file(path: Path) -> str:
         return sha256_stream(stream)
 
 
-def _require_absolute_directory(configured_path: str, approved_path: str, label: str) -> Path:
+def _require_absolute_directory(
+    configured_path: str,
+    approved_path: str,
+    label: str,
+    *,
+    allow_portable: bool = False,
+) -> Path:
     candidate = Path(configured_path).expanduser()
-    approved = Path(approved_path).expanduser()
-    if not candidate.is_absolute() or not approved.is_absolute():
+    if not candidate.is_absolute():
         raise ArtifactIntegrityError(f"{label} snapshot path must be absolute")
     try:
         resolved = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise ArtifactIntegrityError(f"{label} snapshot is unavailable") from exc
+    if not resolved.is_dir():
+        raise ArtifactIntegrityError(f"{label} snapshot is not a directory")
+
+    if allow_portable:
+        return resolved
+
+    approved = Path(approved_path).expanduser()
+    if not approved.is_absolute():
+        raise ArtifactIntegrityError(f"{label} snapshot path must be absolute")
+    try:
         approved_resolved = approved.resolve(strict=True)
     except OSError as exc:
         raise ArtifactIntegrityError(f"{label} snapshot is unavailable") from exc
-    if not resolved.is_dir() or resolved != approved_resolved:
+    if resolved != approved_resolved:
         raise ArtifactIntegrityError(f"{label} snapshot path is not manifest-approved")
     return resolved
 
@@ -85,6 +102,7 @@ def verify_model_snapshot(
     configured_revision: str,
     configured_dimension: int | None = None,
     manifest: dict[str, Any] | None = None,
+    allow_portable: bool | None = None,
 ) -> Path:
     """Verify a pinned embedding or NLI snapshot without loading a model."""
     manifest = manifest or load_artifact_manifest()
@@ -99,7 +117,19 @@ def verify_model_snapshot(
     if configured_dimension is not None and configured_dimension != spec.get("dimension"):
         raise ArtifactIntegrityError(f"{label} configured dimension is not approved")
 
-    root = _require_absolute_directory(configured_path, spec["approved_path"], label)
+    if allow_portable is None:
+        try:
+            from backend.app.core.settings import settings as _app_settings
+            allow_portable = bool(getattr(_app_settings, "allow_portable_model_paths", False))
+        except Exception:
+            allow_portable = False
+
+    root = _require_absolute_directory(
+        configured_path,
+        spec["approved_path"],
+        label,
+        allow_portable=bool(allow_portable),
+    )
     if root.name != spec["revision"]:
         raise ArtifactIntegrityError(f"{label} snapshot directory does not match its revision")
     for relative_path, expected_hash in spec["files"].items():

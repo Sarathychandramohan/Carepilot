@@ -18,6 +18,8 @@ Citation Boundary Contract:
 """
 from __future__ import annotations
 
+import json
+import math
 import pickle
 import re
 from dataclasses import dataclass, asdict
@@ -35,6 +37,9 @@ _CHROMA_COLLECTION = None
 _BM25_INDEX = None
 _BM25_CORPUS_IDS: list[str] = []
 _EMBEDDER = None
+_RERANKER = None
+_GUIDELINE_CHUNKS = None
+_GUIDELINE_CHUNKS_PATH = None
 
 
 # ---------------------------------------------------------------------------
@@ -86,6 +91,9 @@ class KBChunk:
     score_dense: float = 0.0
     score_bm25: float = 0.0
     score_rrf: float = 0.0  # backward compatibility alias to score_hybrid
+    score_rerank: float = 0.0
+    published_date: str | None = None
+    is_stale: bool = False
 
     def __post_init__(self):
         # Keep score_rrf and score_hybrid synchronized
@@ -185,6 +193,145 @@ def _get_bm25() -> tuple[Any, list[str]]:
     return _BM25_INDEX, _BM25_CORPUS_IDS
 
 
+def _load_guideline_chunks() -> list[dict[str, Any]]:
+    """Load dated clinical guideline supplement chunks (ADA, ACC/AHA, KDIGO) when present."""
+    global _GUIDELINE_CHUNKS, _GUIDELINE_CHUNKS_PATH
+    from backend.app.core.settings import settings
+
+    raw_path = getattr(settings, "kb_guidelines_chunks_path", "rag_knowledge/guidelines/guideline_chunks.jsonl")
+    if _GUIDELINE_CHUNKS is not None and _GUIDELINE_CHUNKS_PATH == raw_path:
+        return _GUIDELINE_CHUNKS
+
+    path = Path(raw_path)
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    rows: list[dict[str, Any]] = []
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line:
+                try:
+                    rows.append(json.loads(line))
+                except Exception:
+                    continue
+    _GUIDELINE_CHUNKS = rows
+    _GUIDELINE_CHUNKS_PATH = raw_path
+    return rows
+
+
+def _score_guideline_supplements(query_text: str, concept_labels: list[str]) -> list[KBChunk]:
+    """Score dated clinical guideline supplement chunks lexically for candidate pool inclusion."""
+    rows = _load_guideline_chunks()
+    if not rows:
+        return []
+    q_tokens = {
+        tok for tok in re.findall(r"[a-z0-9]+", f"{query_text} {' '.join(concept_labels)}".lower())
+        if len(tok) >= 3
+    }
+    if not q_tokens:
+        return []
+
+    scored: list[KBChunk] = []
+    for row in rows:
+        haystack = f"{row.get('title', '')} {row.get('topic', '')} {row.get('text', '')}".lower()
+        doc_tokens = set(re.findall(r"[a-z0-9]+", haystack))
+        overlap = len(q_tokens & doc_tokens)
+        if overlap < 2:
+            continue
+        lexical_score = min(1.0, overlap / max(len(q_tokens), 4))
+        scored.append(
+            KBChunk(
+                chunk_id=to_spec_chunk_id(str(row.get("chunk_id") or row.get("doc_id") or "guideline"), doc_id=str(row.get("doc_id") or "")),
+                doc_id=str(row.get("doc_id") or ""),
+                source_name=str(row.get("source_name") or "Guideline"),
+                source_url=str(row.get("source_url") or ""),
+                title=str(row.get("title") or ""),
+                text=str(row.get("text") or ""),
+                score_hybrid=round(0.4 + 0.5 * lexical_score, 6),
+                score_dense=0.0,
+                score_bm25=round(lexical_score, 6),
+                score_rrf=round(0.4 + 0.5 * lexical_score, 6),
+                published_date=row.get("published_date"),
+            )
+        )
+    scored.sort(key=lambda c: c.score_hybrid, reverse=True)
+    return scored[:4]
+
+
+def _get_reranker():
+    """Return pinned local CrossEncoder reranker when configured/available, else None."""
+    global _RERANKER
+    if _RERANKER is not None:
+        return _RERANKER
+
+    from backend.app.core.settings import settings
+
+    backend = (getattr(settings, "kb_rerank_backend", "auto") or "auto").strip().lower()
+    if backend == "hybrid_rescore":
+        return None
+
+    configured_path = (getattr(settings, "kb_reranker_model_path", "") or "").strip()
+    if not configured_path:
+        if backend == "cross_encoder":
+            raise RuntimeError("KB_RERANKER_MODEL_PATH is required when KB_RERANK_BACKEND=cross_encoder")
+        return None
+
+    model_path = Path(configured_path).expanduser()
+    if not model_path.is_absolute() or not model_path.is_dir():
+        if backend == "cross_encoder":
+            raise RuntimeError("Configured KB reranker snapshot directory is unavailable")
+        return None
+
+    from sentence_transformers import CrossEncoder
+
+    try:
+        _RERANKER = CrossEncoder(str(model_path), local_files_only=True)
+    except Exception:
+        if backend == "cross_encoder":
+            raise RuntimeError("Configured KB reranker snapshot could not be loaded") from None
+        return None
+    return _RERANKER
+
+
+def rerank_kb_candidates(
+    query_text: str,
+    concept_labels: list[str],
+    candidates: list[KBChunk],
+    top_n: int,
+) -> list[KBChunk]:
+    """Second-stage reranker over top-15 hybrid candidates before selecting top_n chunks."""
+    from backend.app.core.settings import settings
+
+    if not candidates or not getattr(settings, "kb_rerank_enabled", True):
+        return candidates[:top_n]
+
+    reranker = _get_reranker()
+    rerank_query = f"{query_text} {' '.join(concept_labels[:5])}".strip()
+    if reranker is not None:
+        pairs = [(rerank_query, c.text) for c in candidates]
+        raw_scores = reranker.predict(pairs)
+        for chunk, raw_val in zip(candidates, raw_scores):
+            val = float(raw_val[0] if hasattr(raw_val, "__len__") else raw_val)
+            sig = 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, val))))
+            chunk.score_rerank = round(sig, 6)
+    else:
+        q_tokens = {
+            tok for tok in re.findall(r"[a-z0-9]+", rerank_query.lower())
+            if len(tok) >= 3
+        }
+        for chunk in candidates:
+            title_tokens = set(re.findall(r"[a-z0-9]+", (chunk.title or "").lower()))
+            body_tokens = set(re.findall(r"[a-z0-9]+", (chunk.text or "").lower()))
+            title_cov = (len(q_tokens & title_tokens) / max(len(q_tokens), 1)) if q_tokens else 0.0
+            body_cov = (len(q_tokens & body_tokens) / max(len(q_tokens), 1)) if q_tokens else 0.0
+            freshness_bonus = 0.06 if (chunk.published_date and not chunk.is_stale) else (-0.03 if chunk.is_stale else 0.0)
+            rescore = 0.55 * chunk.score_hybrid + 0.25 * body_cov + 0.20 * title_cov + freshness_bonus
+            chunk.score_rerank = round(max(0.0, min(1.0, rescore)), 6)
+
+    candidates.sort(key=lambda c: (c.score_rerank, c.score_hybrid), reverse=True)
+    return candidates[:top_n]
+
+
 # ---------------------------------------------------------------------------
 # Min-Max Normalized Convex Combination Fusion
 # ---------------------------------------------------------------------------
@@ -268,9 +415,12 @@ def retrieve_kb(
         Every chunk_id strictly conforms to 'kb:{doc_id}:chunk{n:04d}'.
     """
     from backend.app.core.settings import settings
+    from backend.app.pipeline.kb_freshness import get_doc_freshness
+
     top_n = top_n or getattr(settings, "kb_final_top_n", 8)
-    dense_top_k = dense_top_k or getattr(settings, "kb_dense_top_k", 20)
-    bm25_top_k = bm25_top_k or getattr(settings, "kb_bm25_top_k", 20)
+    dense_top_k = dense_top_k or getattr(settings, "kb_dense_top_k", 15)
+    bm25_top_k = bm25_top_k or getattr(settings, "kb_bm25_top_k", 15)
+    candidate_pool_k = max(top_n, int(getattr(settings, "kb_rerank_candidate_k", 15) or 15))
 
     # ── Augment query with canonical concept labels for better recall ────────
     if isinstance(normalized_concepts, dict):
@@ -328,14 +478,14 @@ def retrieve_kb(
     # ── Min-Max Convex Fusion ─────────────────────────────────────────────────
     fused = _min_max_convex_fuse(dense_scores, sparse_scores, alpha=alpha)
 
-    # ── Build final KBChunk list with spec-normalized citation IDs ────────────
-    chunks: list[KBChunk] = []
-    for raw_chunk_id, hybrid_score, dn, sn in fused[:top_n]:
+    # ── Build candidate pool (top-15 hybrid + guideline supplements) ─────────
+    candidates: list[KBChunk] = []
+    seen_chunk_ids: set[str] = set()
+    for raw_chunk_id, hybrid_score, dn, sn in fused[:candidate_pool_k]:
         if raw_chunk_id in meta_by_id:
             meta = meta_by_id[raw_chunk_id]
             text = doc_by_id.get(raw_chunk_id, "")
         else:
-            # BM25-only candidate — fetch metadata from ChromaDB
             try:
                 fetched = collection.get(ids=[raw_chunk_id], include=["documents", "metadatas"])
                 if not fetched["ids"]:
@@ -349,17 +499,25 @@ def retrieve_kb(
 
         doc_id = meta.get("doc_id", "")
         if not doc_id:
-            # Derive doc_id from raw_chunk_id (e.g. kb:KB-B01:chunk0000 -> KB-B01)
             m = re.match(r"^(?:kb:)?([A-Za-z0-9\-_]+)[_:]chunk", raw_chunk_id)
             doc_id = m.group(1) if m else raw_chunk_id
 
-        # Authoritative spec format: kb:{doc_id}:chunk{n:04d}
         normalized_chunk_id = to_spec_chunk_id(raw_chunk_id, doc_id=doc_id)
+        if normalized_chunk_id in seen_chunk_ids:
+            continue
+        seen_chunk_ids.add(normalized_chunk_id)
 
-        chunks.append(KBChunk(
+        source_name = meta.get("source_name", "Unknown")
+        freshness = get_doc_freshness(
+            doc_id,
+            source_name=source_name,
+            retrieved_at=meta.get("retrieved_at"),
+            published_date=meta.get("published_date"),
+        )
+        candidates.append(KBChunk(
             chunk_id=normalized_chunk_id,
             doc_id=doc_id,
-            source_name=meta.get("source_name", "Unknown"),
+            source_name=source_name,
             source_url=meta.get("source_url", ""),
             title=meta.get("title", ""),
             text=text,
@@ -367,6 +525,19 @@ def retrieve_kb(
             score_dense=round(dn, 6),
             score_bm25=round(sn, 6),
             score_rrf=round(hybrid_score, 6),
+            published_date=freshness.get("published_date"),
+            is_stale=bool(freshness.get("is_stale", False)),
         ))
 
-    return chunks
+    for gchunk in _score_guideline_supplements(query_text, concept_labels):
+        if gchunk.chunk_id not in seen_chunk_ids:
+            seen_chunk_ids.add(gchunk.chunk_id)
+            freshness = get_doc_freshness(
+                gchunk.doc_id,
+                source_name=gchunk.source_name,
+                published_date=gchunk.published_date,
+            )
+            gchunk.is_stale = bool(freshness.get("is_stale", False))
+            candidates.append(gchunk)
+
+    return rerank_kb_candidates(query_text, concept_labels, candidates, top_n=top_n)

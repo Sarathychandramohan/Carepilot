@@ -360,6 +360,36 @@ def retrieve_ehr(
                 raw=dict(row._mapping),
             ))
 
+    # Optional live HL7 FHIR R4 integration (Priority 1.4: fhir_r4 | hybrid)
+    try:
+        from backend.app.core.settings import settings
+
+        ehr_source = (getattr(settings, "ehr_data_source", "postgres") or "postgres").strip().lower()
+        fhir_url = (getattr(settings, "fhir_base_url", "") or "").strip()
+        if ehr_source in ("fhir_r4", "hybrid") and fhir_url:
+            from backend.app.integrations.fhir_r4 import FhirR4Client, map_fhir_resources_to_ehr_chunks
+
+            bundle = FhirR4Client().fetch_patient_bundle(patient_id)
+            loinc_filter = {
+                str(c.get("loinc_code") or "").strip()
+                for c in (normalized_concepts or [])
+                if isinstance(c, dict) and c.get("loinc_code")
+            } or None
+            fhir_chunks = map_fhir_resources_to_ehr_chunks(bundle["resources"], loinc_filter=loinc_filter, k=k)
+            if ehr_source == "fhir_r4":
+                chunks = fhir_chunks
+            else:
+                # Hybrid: merge live FHIR chunks ahead of matching local Synthea snapshots
+                seen = {(c.source_type, c.label.lower().strip(), c.date_str) for c in fhir_chunks}
+                merged = list(fhir_chunks)
+                for c in chunks:
+                    if (c.source_type, c.label.lower().strip(), c.date_str) not in seen:
+                        merged.append(c)
+                chunks = merged
+    except Exception:
+        if (getattr(settings, "ehr_data_source", "postgres") or "postgres").strip().lower() == "fhir_r4":
+            raise
+
     # Sort all chunks by date descending (mixed types)
     def _date_key(c: EHRChunk) -> str:
         return c.date_str if c.date_str != "unknown" else "1900-01-01"

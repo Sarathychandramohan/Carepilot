@@ -22,9 +22,17 @@ import datetime
 
 from backend.app.db.models_v3 import Consultation, KBDocument, Patient
 from backend.app.db.session import get_db, get_ehr_db
-from backend.app.core.auth import Principal, require_clinician, require_patient
+from backend.app.core.auth import (
+    Principal,
+    authorize_patient,
+    get_current_principal,
+    require_clinician,
+    require_patient,
+)
+from backend.app.core.job_queue import enqueue_pipeline_job, publish_queue_event
 from backend.app.core.rate_limit import rate_limit
-from backend.app.pipeline.orchestrator import run_pipeline
+from backend.app.core.settings import settings
+from backend.app.pipeline.orchestrator import enqueue_consultation_receipt, run_pipeline
 from backend.app.pipeline.generate import (
     EDIT_CATEGORIES_TEMPLATE,
     compute_consultation_edit_weight,
@@ -169,16 +177,29 @@ async def submit_consultation(
     if not ehr_session.query(Patient.id).filter(Patient.id == principal.patient_id).first():
         raise HTTPException(status_code=404, detail="Linked patient record not found")
 
+    exec_mode = (getattr(settings, "pipeline_execution_mode", "inline") or "inline").strip().lower()
     try:
-        consultation = run_pipeline(
-            patient_id=principal.patient_id,
-            query_text=req.query_text,
-            db=db,
-            ehr_db=ehr_session,
-            ablation_config=req.ablation_config,
-            edit_memory=req.edit_memory,
-            is_eval=req.is_eval,
-        )
+        if exec_mode == "async":
+            consultation = enqueue_consultation_receipt(
+                patient_id=principal.patient_id,
+                query_text=req.query_text,
+                db=db,
+                ablation_config=req.ablation_config,
+                edit_memory=req.edit_memory,
+                is_eval=req.is_eval,
+            )
+            if not consultation.is_red_flag_override:
+                enqueue_pipeline_job({"job_type": "initial", "consultation_id": consultation.id})
+        else:
+            consultation = run_pipeline(
+                patient_id=principal.patient_id,
+                query_text=req.query_text,
+                db=db,
+                ehr_db=ehr_session,
+                ablation_config=req.ablation_config,
+                edit_memory=req.edit_memory,
+                is_eval=req.is_eval,
+            )
     except HTTPException:
         raise
     except Exception:
@@ -188,6 +209,14 @@ async def submit_consultation(
             status_code=503,
             detail="The consultation could not be processed or saved; please retry safely",
         )
+
+    publish_queue_event({
+        "type": "consultation_queued",
+        "consultation_id": consultation.id,
+        "thread_status": consultation.thread_status,
+        "is_high_priority": bool(consultation.is_high_priority),
+        "is_red_flag_override": bool(consultation.is_red_flag_override),
+    })
 
     return ConsultResponse(
         consultation_id=consultation.id,
@@ -223,6 +252,34 @@ def resolve_consultation(
     if for_update:
         query = query.with_for_update()
     return query.first()
+
+
+@router.get("/{consultation_id}/status", response_model=dict)
+async def get_consultation_processing_status(
+    consultation_id: str,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    """
+    Lightweight processing status endpoint for both patients (own consultations)
+    and clinicians, exposing zero draft text or internal clinical scores.
+    """
+    row = resolve_consultation(db, consultation_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Consultation not found")
+    authorize_patient(principal, row.patient_id)
+    public_thread = row.thread_status
+    if not principal.is_clinician and row.thread_status not in ("delivered", "rejected"):
+        public_thread = "processing" if row.thread_status == "processing" else "pending_review"
+    return {
+        "consultation_id": row.id,
+        "patient_id": row.patient_id,
+        "thread_status": public_thread,
+        "validation_status": row.validation_status if principal.is_clinician else None,
+        "is_processing": row.thread_status == "processing",
+        "has_draft": bool(row.ai_draft_json is not None) if principal.is_clinician else False,
+        "is_red_flag_override": bool(row.is_red_flag_override),
+    }
 
 
 @router.get("/{consultation_id}", response_model=dict)

@@ -51,12 +51,19 @@ def detect_ehr_mismatch(
         # but has zero matching EHR records for it → mismatch
         return True
 
-    # Build a set of labels from retrieved chunks (case-insensitive)
+    # Build searchable labels from retrieved chunks (also inspect extracted text on uploaded docs)
     retrieved_labels = {c.label.lower().strip() for c in ehr_chunks}
+    doc_texts = [
+        c.display_value.lower()
+        for c in ehr_chunks
+        if getattr(c, "source_type", "") == "patient_document" and getattr(c, "display_value", None)
+    ]
 
     for concept in clinical_concepts:
         canonical = (concept.get("canonical_label") or "").lower().strip()
         matched = any(canonical in label or label in canonical for label in retrieved_labels)
+        if not matched and doc_texts:
+            matched = any(canonical in body for body in doc_texts)
         if not matched:
             return True
 

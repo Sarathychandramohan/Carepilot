@@ -12,10 +12,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from backend.app.core.settings import settings
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-DEFAULT_OLLAMA_MODEL = "qwen3:8b"
-DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+DEFAULT_OLLAMA_MODEL = settings.ollama_model
+DEFAULT_OLLAMA_URL = settings.ollama_base_url
 
 _LLM_INSTANCE = None
 _LLM_MODEL_NAME: str | None = None
@@ -71,27 +73,33 @@ def get_llm():
     if _LLM_INSTANCE is not None:
         return _LLM_INSTANCE
 
+    ollama_url = (settings.ollama_base_url or DEFAULT_OLLAMA_URL).rstrip("/")
+    ollama_model = settings.ollama_model or DEFAULT_OLLAMA_MODEL
+
     # Verify Ollama server connectivity
     try:
-        req = urllib.request.Request(f"{DEFAULT_OLLAMA_URL}/api/tags")
+        req = urllib.request.Request(f"{ollama_url}/api/tags")
         with urllib.request.urlopen(req, timeout=5) as resp:
             tags = json.loads(resp.read().decode("utf-8"))
         model_names = [m.get("name", "") for m in tags.get("models", [])]
-        chosen = DEFAULT_OLLAMA_MODEL if any(DEFAULT_OLLAMA_MODEL in m for m in model_names) else (model_names[0] if model_names else DEFAULT_OLLAMA_MODEL)
-        _LLM_INSTANCE = OllamaClient(model=chosen)
+        chosen = ollama_model if any(ollama_model in m for m in model_names) else (model_names[0] if model_names else ollama_model)
+        _LLM_INSTANCE = OllamaClient(model=chosen, base_url=ollama_url)
         _LLM_MODEL_NAME = chosen
         return _LLM_INSTANCE
     except Exception as exc:
-        # Fallback to llama-cpp if GGUF exists
-        model_path = PROJECT_ROOT / "backend" / "models" / "qwen3-8b-q4_k_m.gguf"
+        # Fallback to llama-cpp if configured or default GGUF exists
+        configured_gguf = Path(settings.llm_local_model_path) if settings.llm_local_model_path else (PROJECT_ROOT / "backend" / "models" / "qwen3-8b-q4_k_m.gguf")
+        if not configured_gguf.is_absolute():
+            configured_gguf = PROJECT_ROOT / configured_gguf
+        model_path = configured_gguf if configured_gguf.exists() else (PROJECT_ROOT / "backend" / "models" / "qwen3-8b-q4_k_m.gguf")
         if model_path.exists():
             from llama_cpp import Llama  # type: ignore
-            _LLM_INSTANCE = Llama(model_path=str(model_path), n_gpu_layers=20, n_ctx=2048, verbose=False)
-            _LLM_MODEL_NAME = "qwen3-8b-q4_k_m"
+            _LLM_INSTANCE = Llama(model_path=str(model_path), n_gpu_layers=settings.llm_local_n_gpu_layers, n_ctx=2048, verbose=False)
+            _LLM_MODEL_NAME = model_path.stem
             return _LLM_INSTANCE
         raise RuntimeError(
-            f"Ollama server not reachable at {DEFAULT_OLLAMA_URL} and local GGUF not found. "
-            f"Start Ollama service ('ollama serve') with '{DEFAULT_OLLAMA_MODEL}' loaded."
+            f"Ollama server not reachable at {ollama_url} and local GGUF not found. "
+            f"Start Ollama service ('ollama serve') with '{ollama_model}' loaded."
         ) from exc
 
 

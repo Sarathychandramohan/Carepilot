@@ -44,7 +44,7 @@ class Base(DeclarativeBase):
 
 
 class User(Base):
-    """Existing local demo account mapped for server-verified authentication."""
+    """Portal user account linked to Auth0 OIDC subject (and optional local dev hash)."""
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True)
@@ -54,6 +54,7 @@ class User(Base):
     role = Column(String(50))
     created_at = Column(DateTime, default=_utcnow_naive)
     password_hash = Column(String(255))
+    oidc_subject = Column(String(255), nullable=True, unique=True, index=True)
     patient_id = Column(String(36), ForeignKey("patients.id"), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     token_version = Column(Integer, default=1, server_default="1", nullable=False)
@@ -547,6 +548,11 @@ class Consultation(Base):
     # e.g. 'SF-DEV-APPT-ROUTINE-001', 'GS-0001'
     eval_query_id = Column(String(64), nullable=True, index=True)
 
+    __table_args__ = (
+        Index("idx_consult_patient_id", "patient_id"),
+        Index("idx_consult_thread_eval", "thread_status", "is_eval"),
+    )
+
     patient  = relationship("Patient")
     eval_run = relationship("EvalRun", back_populates="consultations")
 
@@ -623,6 +629,13 @@ class Appointment(Base):
                                  server_default="recommended")
     recommendation_note = Column(Text, nullable=True)
     patient_response_note = Column(Text, nullable=True)
+    external_booking_id = Column(String(120), nullable=True)
+    external_booking_status = Column(
+        String(40), nullable=False, default="not_configured", server_default="not_configured"
+    )
+    webhook_last_event = Column(String(60), nullable=True)
+    webhook_last_status = Column(String(30), nullable=True)
+    webhook_last_attempt_at = Column(DateTime, nullable=True)
 
     # Audit timestamps — naive UTC (module convention); server defaults are a
     # null-bypass defense for direct SQL writes, expressed in UTC so a non-UTC
@@ -680,7 +693,16 @@ class PatientDocument(Base):
     content_type        = Column(String(120), nullable=False)
     category            = Column(String(50), nullable=False, default="other")
     size_bytes          = Column(Integer, nullable=False)
+    storage_backend     = Column(String(20), nullable=False, default="local", server_default="local")
     storage_path        = Column(Text, nullable=False)
+    sha256_checksum     = Column(String(64), nullable=True)
+    scan_status         = Column(String(30), nullable=False, default="clean", server_default="clean")
+    scan_engine         = Column(String(60), nullable=True)
+    scanned_at          = Column(DateTime, nullable=True)
+    extracted_text      = Column(Text, nullable=True)
+    extraction_status   = Column(String(30), nullable=False, default="pending", server_default="pending")
+    extraction_engine   = Column(String(60), nullable=True)
+    extracted_at        = Column(DateTime, nullable=True)
     created_at          = Column(DateTime, nullable=False, default=datetime.datetime.utcnow,
                              server_default=text("(now() AT TIME ZONE 'UTC')"))
 

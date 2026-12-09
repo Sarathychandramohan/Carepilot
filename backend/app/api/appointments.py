@@ -44,7 +44,9 @@ from backend.app.core.auth import (
     require_clinician,
     require_patient,
 )
+from backend.app.core.settings import settings
 from backend.app.db.models_v3 import Appointment, Condition, Consultation, Patient
+from backend.app.integrations.scheduling_webhooks import dispatch_appointment_webhooks
 
 router = APIRouter(tags=["Pillar B — Appointment recommendation"])
 logger = logging.getLogger(__name__)
@@ -159,6 +161,11 @@ class AppointmentPortalOut(AppointmentOut):
     ai_suggested_start_at: Optional[str] = None
     patient_suggested_start_at: Optional[str] = None
     patient_name: Optional[str] = None
+    external_booking_id: Optional[str] = None
+    external_booking_status: str = "not_configured"
+    webhook_last_event: Optional[str] = None
+    webhook_last_status: Optional[str] = None
+    webhook_last_attempt_at: Optional[str] = None
 
 
 class AppointmentSuggestionOut(BaseModel):
@@ -228,7 +235,39 @@ def _appointment_portal_out(row: Appointment, patient_name: Optional[str] = None
         created_at=_serialize_utc(row.created_at) or "",
         updated_at=_serialize_utc(row.updated_at) or "",
         patient_name=patient_name,
+        external_booking_id=getattr(row, "external_booking_id", None),
+        external_booking_status=getattr(row, "external_booking_status", None) or "not_configured",
+        webhook_last_event=getattr(row, "webhook_last_event", None),
+        webhook_last_status=getattr(row, "webhook_last_status", None),
+        webhook_last_attempt_at=_serialize_utc(getattr(row, "webhook_last_attempt_at", None)),
     )
+
+
+def _emit_appointment_webhook_if_configured(db: Session, row: Appointment, event_type: str) -> None:
+    """Deliver outbound scheduling/notification webhooks after commit when URLs are configured."""
+    sched_url = (getattr(settings, "scheduling_webhook_url", "") or "").strip()
+    notify_url = (getattr(settings, "notification_webhook_url", "") or "").strip()
+    if not sched_url and not notify_url:
+        return
+    res = dispatch_appointment_webhooks(
+        event_type=event_type,
+        appointment_id=row.id,
+        patient_id=row.patient_id,
+        doctor_user_id=row.doctor_user_id,
+        consultation_id=row.consultation_id,
+        status=row.status,
+        proposed_start_at=row.proposed_start_at,
+        patient_suggested_start_at=getattr(row, "patient_suggested_start_at", None),
+        follow_up_window=row.follow_up_window,
+        current_external_booking_id=getattr(row, "external_booking_id", None),
+    )
+    row.external_booking_id = res.external_booking_id
+    row.external_booking_status = res.external_booking_status
+    row.webhook_last_event = res.last_event
+    row.webhook_last_status = res.last_status
+    row.webhook_last_attempt_at = res.attempted_at
+    db.commit()
+    db.refresh(row)
 
 
 def _rollback_integrity(db: Session, exc: IntegrityError) -> HTTPException:
@@ -361,6 +400,7 @@ def create_appointment_recommendation(
     except IntegrityError as exc:
         raise _rollback_integrity(db, exc)
     db.refresh(row)
+    _emit_appointment_webhook_if_configured(db, row, "appointment.recommended")
 
     return _appointment_out(row)
 
@@ -589,6 +629,7 @@ def suggest_patient_appointment_date(
     except IntegrityError as exc:
         raise _rollback_integrity(db, exc)
     db.refresh(appointment)
+    _emit_appointment_webhook_if_configured(db, appointment, "appointment.patient_suggested_date")
     return _appointment_portal_out(appointment)
 
 
@@ -664,6 +705,8 @@ def revise_appointment_recommendation(
     except IntegrityError as exc:
         raise _rollback_integrity(db, exc)
     db.refresh(appointment)
+    revise_event = "appointment.patient_confirmed" if req.accept_patient_suggestion else "appointment.clinician_revised"
+    _emit_appointment_webhook_if_configured(db, appointment, revise_event)
 
     patient_row = ehr_db.query(Patient.first_name, Patient.last_name).filter(Patient.id == appointment.patient_id).first()
     p_name = f"{patient_row[0] or ''} {patient_row[1] or ''}".strip() if patient_row else None
@@ -736,6 +779,7 @@ def respond_to_appointment(
     except IntegrityError as exc:
         raise _rollback_integrity(db, exc)
     db.refresh(appointment)
+    _emit_appointment_webhook_if_configured(db, appointment, f"appointment.{canonical}")
 
     return _appointment_out(appointment)
 
@@ -791,5 +835,6 @@ def cancel_appointment(
     except IntegrityError as exc:
         raise _rollback_integrity(db, exc)
     db.refresh(appointment)
+    _emit_appointment_webhook_if_configured(db, appointment, "appointment.cancelled")
 
     return _appointment_out(appointment)

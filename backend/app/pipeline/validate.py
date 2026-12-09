@@ -38,6 +38,22 @@ CONTRADICTION_CEILING: float = 0.05  # Intercepts hallucinated or contradicting 
 _NLI_MODEL = None
 
 
+def get_effective_nli_thresholds() -> dict[str, float]:
+    """Return gate-passed calibrated thresholds when present, else configured defaults."""
+    from backend.app.pipeline.calibrate_nli import load_calibrated_thresholds
+
+    calibrated = load_calibrated_thresholds(
+        getattr(settings, "nli_calibration_manifest_path", "")
+    )
+    if calibrated:
+        return calibrated
+    return {
+        "nli_pass_threshold": float(getattr(settings, "nli_pass_threshold", NLI_PASS_THRESHOLD)),
+        "nli_warn_threshold": float(getattr(settings, "nli_warn_threshold", NLI_WARN_THRESHOLD)),
+        "contradiction_ceiling": float(getattr(settings, "contradiction_ceiling", CONTRADICTION_CEILING)),
+    }
+
+
 def _get_nli_model():
     global _NLI_MODEL
     if _NLI_MODEL is None:

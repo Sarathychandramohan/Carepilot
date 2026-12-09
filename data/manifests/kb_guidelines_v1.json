@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at": "2026-12-08T17:47:34.378480Z",
+  "sources": [
+    "ACC/AHA",
+    "ADA",
+    "KDIGO"
+  ],
+  "total_documents": 5,
+  "total_chunks": 5,
+  "documents": [
+    {
+      "doc_id": "KB-ADA2026-GLYCEMIA",
+      "source_name": "ADA",
+      "title": "ADA Standards of Care in Diabetes (2026) \u2014 Glycemic Assessment, Targets & Hypoglycemia",
+      "guideline_version": "Diabetes Care Vol. 49, Suppl. 1 (2026)",
+      "published_date": "2026-01-01",
+      "source_url": "https://diabetesjournals.org/care",
+      "topic": "diabetes_glycemia",
+      "retrieved_at": "2026-12-08T17:47:34.378480Z",
+      "chunk_count": 1,
+      "text_sha256": "14e8d89e56a1c82f09efd1add937d7dee9474df166b4d8489dc521bee22aa88b"
+    },
+    {
+      "doc_id": "KB-ADA2026-CARDIORENAL",
+      "source_name": "ADA",
+      "title": "ADA Standards of Care in Diabetes (2026) \u2014 Pharmacotherapy & Cardiorenal Protection",
+      "guideline_version": "Diabetes Care Vol. 49, Suppl. 1 (2026)",
+      "published_date": "2026-01-01",
+      "source_url": "https://professional.diabetes.org/SOC",
+      "topic": "diabetes_cardiorenal",
+      "retrieved_at": "2026-12-08T17:47:34.378480Z",
+      "chunk_count": 1,
+      "text_sha256": "89bd7d3fca1ce8cb8b2ebeeb81b555490489f2c3dd28d1eb3314225e55dc8951"
+    },
+    {
+      "doc_id": "KB-AHA2025-HTN",
+      "source_name": "ACC/AHA",
+      "title": "2025 AHA/ACC High Blood Pressure Guideline \u2014 Classification, Home Monitoring & Therapy",
+      "guideline_version": "2025 AHA/ACC Adult Hypertension Guideline",
+      "published_date": "2025-08-01",
+      "source_url": "https://www.ahajournals.org",
+      "topic": "hypertension",
+      "retrieved_at": "2026-12-08T17:47:34.378480Z",
+      "chunk_count": 1,
+      "text_sha256": "b5b49241481370acf7ef0dfaa174e3467e0de5694c8d418b7340754e029f961b"
+    },
+    {
+      "doc_id": "KB-AHA2018-CHOLESTEROL",
+      "source_name": "ACC/AHA",
+      "title": "AHA/ACC Guideline on the Management of Blood Cholesterol \u2014 Statin & Risk-Based Care",
+      "guideline_version": "2018 AHA/ACC Cholesterol Guideline",
+      "published_date": "2018-11-10",
+      "source_url": "https://www.ahajournals.org",
+      "topic": "hyperlipidemia",
+      "retrieved_at": "2026-12-08T17:47:34.378480Z",
+      "chunk_count": 1,
+      "text_sha256": "7a2d2798bbb0466a0eb66f629fbc1ae8241f9153eda71d6866c1bce1857b0379"
+    },
+    {
+      "doc_id": "KB-KDIGO2024-CKD",
+      "source_name": "KDIGO",
+      "title": "KDIGO 2024 Clinical Practice Guideline for Evaluation and Management of Chronic Kidney Disease",
+      "guideline_version": "KDIGO 2024 CKD Guideline",
+      "published_date": "2024-04-01",
+      "source_url": "https://kdigo.org/guidelines/ckd-evaluation-and-management/",
+      "topic": "chronic_kidney_disease",
+      "retrieved_at": "2026-12-08T17:47:34.378480Z",
+      "chunk_count": 1,
+      "text_sha256": "ab7aed2b5ebcf65fa5d0e0331103246d1713b689c5f97c2f73223e8928ed0d10"
+    }
+  ]
+}
