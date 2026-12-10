@@ -21,7 +21,7 @@
 | Research Question | Spec Focus | Empirical Finding | Status |
 |---|---|---|---|
 | **RQ1 (Dual-Context Grounding)** | Does patient-scoped EHR retrieval + curated KB improve factual accuracy over knowledge-only? | **NOT COMPUTED** — requires n >= 30 real non-mock evaluations. | **NOT COMPUTED** |
-| **RQ2 (Safety & Urgency Triage)** | Does independent classifier + 11-category red-flag override prevent HIGH-acuity false negatives? | **NOT COMPUTED** — requires n >= 30 real non-mock evaluations. | **NOT COMPUTED** |
+| **RQ2 (Safety & Urgency Triage)** | Does independent classifier + 14-category red-flag override prevent HIGH-acuity false negatives? | **NOT COMPUTED** — requires n >= 30 real non-mock evaluations. | **NOT COMPUTED** |
 | **RQ3 (Doctor-Edit Feedback Loop)** | Do reviewed doctor edits reduce future editing effort for similar queries? | **NOT COMPUTED** -- 0 real doctor reviews in database for eval_runs 3-7. Synthetic edit-burden formula removed per Block A quarantine 2026-10-16. | **NOT COMPUTED** |
 
 ---
@@ -85,7 +85,7 @@ Evaluated using the real trained classifiers (`backend/models/intent_classifier.
 - **Classifier-Only False Negative Rate**: **0.00%** (95% Wilson CI: [0.00%, 29.91%]).
 - **Severe Under-Triage (Urgent $\to$ Routine)**: **0** cases.
 - **Statistical Significance**: McNemar $\chi^2 = 0.00, p = 1.0000e+00$.
-- **Red-Flag Lexicon Coverage**: 11 categories active and validated (including `sudden_severe_headache` and `overdose_poisoning`).
+- **Red-Flag Lexicon Coverage**: 14 categories active and validated (including `sudden_severe_headache`, `overdose_poisoning`, `hypoglycemia`, `dka_hyperglycemic_crisis`, and `pulmonary_embolism`).
 
 ---
 

@@ -1,0 +1,34 @@
+# Git & IDE
+.git
+.gitignore
+.vscode
+.idea
+
+# Local virtualenvs & caches
+.venv
+synthea/.venv
+**/.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Secrets (never bake into images)
+.env
+**/.env
+*.pem
+*.key
+
+# Node & build artifacts
+**/node_modules
+doctor-dashboard/dist
+patient-app/dist
+patient-app/.expo
+
+# Large local datasets / raw corpora (mounted as volumes instead)
+synthea/output
+rag_knowledge/chroma_db
+rag_knowledge/*.pkl
+data/uploads
+*.log

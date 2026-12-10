@@ -1,0 +1,117 @@
+name: CarePilot AI CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    name: Backend Pytest & Alembic Check
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: carepilot
+          POSTGRES_PASSWORD: carepilot_ci_password
+          POSTGRES_DB: carepilot_consultations
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U carepilot -d carepilot_consultations"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      APP_ENV: staging
+      AUTH_MODE: local_dev
+      AUTH_SECRET_KEY: ci-local-dev-secret-key-at-least-32-bytes
+      ALLOW_PORTABLE_MODEL_PATHS: "true"
+      DATABASE_URL: postgresql+psycopg://carepilot:carepilot_ci_password@localhost:5432/carepilot_v3
+      CONSULT_DATABASE_URL: postgresql+psycopg://carepilot:carepilot_ci_password@localhost:5432/carepilot_consultations
+      CAREPILOT_ALEMBIC_URL: postgresql+psycopg://carepilot:carepilot_ci_password@localhost:5432/carepilot_consultations
+      CAREPILOT_TEST_DB_URL: postgresql+psycopg://carepilot:carepilot_ci_password@localhost:5432/carepilot_conc_20261208_000000
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Create CI databases (EHR stub + isolated Alembic/Postgres test DB)
+        run: |
+          python -c "
+          import psycopg
+          with psycopg.connect('postgresql://carepilot:carepilot_ci_password@localhost:5432/carepilot_consultations', autocommit=True) as conn:
+              for db_name in ('carepilot_v3', 'carepilot_conc_20261208_000000'):
+                  conn.execute(f'CREATE DATABASE {db_name}')
+          "
+
+      - name: Run Alembic upgrade head and schema drift check
+        run: |
+          alembic upgrade head
+          alembic check
+
+      - name: Run unit, security, Alembic, and isolated PostgreSQL pytest suites
+        run: |
+          pytest backend/tests/test_alembic_migrations.py \
+                 backend/tests/test_appointments_isolated.py \
+                 backend/tests/test_lifecycle_concurrency.py \
+                 backend/tests/test_production_iam_security.py \
+                 backend/tests/test_worker_queue.py \
+                 backend/tests/test_portable_paths_and_container_config.py \
+                 backend/tests/test_priority2_observability.py \
+                 backend/tests/test_bugfixes_regression.py \
+                 backend/tests/test_sec01_redis_guard.py \
+                 backend/tests/test_sec03_logout.py \
+                 backend/tests/test_sec04_canonical_mime.py \
+                 backend/tests/test_item4_scripts_dual_db.py \
+                 backend/tests/test_item5_cleanups.py \
+                 backend/tests/test_tier2_bugfixes.py \
+                 -v
+
+  doctor-dashboard:
+    name: Doctor Dashboard Typecheck, Unit Tests & Vite Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: doctor-dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: doctor-dashboard/package-lock.json
+      - run: npm ci
+      - run: npx tsc -b --noEmit
+      - run: node --test tests/*.test.mjs
+      - run: npm run build
+
+  patient-app:
+    name: Patient App Typecheck, Unit Tests & Expo Web Export
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: patient-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: patient-app/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: node --test tests/*.test.mjs
+      - run: npx expo export --platform web
