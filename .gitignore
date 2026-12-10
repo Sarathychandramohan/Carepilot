@@ -137,3 +137,6 @@ docs/audit/evidence/
 
 # Patient Uploaded Documents
 data/uploads/
+
+# Local-only exported credentials (NEVER COMMIT)
+local_accounts_credentials.csv
