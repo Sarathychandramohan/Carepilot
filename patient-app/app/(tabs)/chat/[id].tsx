@@ -40,11 +40,12 @@ export default function ConsultationDetailScreen() {
 
   useEffect(() => {
     void load();
+    const intervalMs = consultation?.thread_status === 'processing' ? 2500 : 5000;
     const interval = setInterval(() => {
       void load();
-    }, 5000);
+    }, intervalMs);
     return () => clearInterval(interval);
-  }, [load]);
+  }, [load, consultation?.thread_status]);
 
   const handleSendReply = async () => {
     const trimmed = replyText.trim();
@@ -94,7 +95,9 @@ export default function ConsultationDetailScreen() {
       <View className="bg-card p-4 rounded-2xl border border-border mb-4">
         <Text className="text-xs text-textSecondary">Consultation {consultation.consultation_id}</Text>
         <Text className="text-textPrimary font-semibold mt-2">{consultation.query_text}</Text>
-        <Text className="text-xs text-textSecondary mt-2">Submitted {new Date(consultation.created_at).toLocaleString()}</Text>
+        <Text className="text-xs text-textSecondary mt-2">
+          Submitted {new Date(/([zZ]|[+-]\d{2}:?\d{2})$/.test(consultation.created_at) ? consultation.created_at : `${consultation.created_at}Z`).toLocaleString()}
+        </Text>
       </View>
 
       {emergencyText && (

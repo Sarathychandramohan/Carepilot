@@ -31,6 +31,15 @@ interface EvalRunRow {
   finished_at: string | null;
 }
 
+interface NliCalibrationStatus {
+  active_thresholds: Record<string, number>;
+  source: string;
+  calibrated_manifest_active: boolean;
+  clinician_reviewed_samples: number;
+  min_samples_required: number;
+  min_kappa_required: number;
+}
+
 export function AnalyticsPage() {
   const { data: summary, error, isLoading } = useQuery({
     queryKey: ['analytics', 'summary'],
@@ -41,6 +50,12 @@ export function AnalyticsPage() {
   const { data: evalRuns = [] } = useQuery({
     queryKey: ['analytics', 'eval-runs'],
     queryFn: () => apiClient.get<EvalRunRow[]>('/api/analytics/eval-runs'),
+    refetchInterval: 60_000,
+  });
+
+  const { data: nliCal } = useQuery({
+    queryKey: ['analytics', 'nli-calibration'],
+    queryFn: () => apiClient.get<NliCalibrationStatus>('/api/analytics/nli-calibration'),
     refetchInterval: 60_000,
   });
 
@@ -135,6 +150,37 @@ export function AnalyticsPage() {
             </div>
           </div>
         </>
+      )}
+
+      {nliCal && (
+        <div className="bg-white p-5 rounded-xl border border-border-subtle">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h2 className="text-base font-bold text-text-navy">NLI Gate Calibration Status</h2>
+            <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-primary border border-blue-200">
+              Source: {nliCal.source}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div className="p-3 bg-gray-50 rounded-lg border border-border-subtle">
+              <div className="text-text-muted">Reviewed Clinical Samples</div>
+              <div className="text-base font-bold text-text-navy mt-0.5">
+                {nliCal.clinician_reviewed_samples} / {nliCal.min_samples_required} required
+              </div>
+            </div>
+            <div className="p-3 bg-gray-50 rounded-lg border border-border-subtle">
+              <div className="text-text-muted">Minimum Agreement (Cohen&apos;s κ)</div>
+              <div className="text-base font-bold text-text-navy mt-0.5">{nliCal.min_kappa_required}</div>
+            </div>
+            <div className="p-3 bg-gray-50 rounded-lg border border-border-subtle">
+              <div className="text-text-muted">Active Thresholds</div>
+              <div className="font-mono text-[11px] text-text-navy mt-0.5">
+                {Object.entries(nliCal.active_thresholds)
+                  .map(([k, v]) => `${k}: ${v}`)
+                  .join(' · ')}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       <div className="bg-white rounded-xl border border-border-subtle overflow-hidden">

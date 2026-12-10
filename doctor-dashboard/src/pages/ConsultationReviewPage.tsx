@@ -101,35 +101,49 @@ export function ConsultationReviewPage() {
     }
   }, [backendConsultation?.patient_id]);
   
-  useEffect(() => {
-    if (id) {
-      Promise.all([
+  const loadConsultationData = useCallback(async () => {
+    if (!id) return;
+    try {
+      const [data, thread] = await Promise.all([
         consultationApi.getConsultation(id),
         consultationApi.getConversationThread(id).catch(() => null),
-      ])
-        .then(([data, thread]) => {
-          setBackendConsultation(data);
-          if (thread?.messages?.length) {
-            setThreadMessages(thread.messages);
-          }
-          const isFollowUpTurn =
-            (thread?.messages?.length ?? 0) > 1 &&
-            thread?.messages?.[thread.messages.length - 1]?.role === 'patient';
-          if (isFollowUpTurn && !data.final_response) {
-            setDraftContent('');
-            setIsEditing(true);
-          } else if (data.ai_draft?.sentences && data.ai_draft.sentences.length > 0) {
-            setDraftContent(data.ai_draft.sentences.map(s => s.text).join(' '));
-          } else if (data.final_response) {
-            setDraftContent(data.final_response);
-          } else if (data.validation_status === 'manual_required') {
-            setDraftContent('');
-            setIsEditing(true);
-          }
-        })
-        .catch(err => setLoadError(err instanceof Error ? err.message : 'Consultation unavailable'));
+      ]);
+      setBackendConsultation(data);
+      if (thread?.messages?.length) {
+        setThreadMessages(thread.messages);
+      }
+      const isFollowUpTurn =
+        (thread?.messages?.length ?? 0) > 1 &&
+        thread?.messages?.[thread.messages.length - 1]?.role === 'patient';
+      if (data.thread_status === 'processing') {
+        setDraftContent('');
+      } else if (isFollowUpTurn && !data.final_response) {
+        setDraftContent('');
+        setIsEditing(true);
+      } else if (data.ai_draft?.sentences && data.ai_draft.sentences.length > 0) {
+        setDraftContent(data.ai_draft.sentences.map(s => s.text).join(' '));
+      } else if (data.final_response) {
+        setDraftContent(data.final_response);
+      } else if (data.validation_status === 'manual_required') {
+        setDraftContent('');
+        setIsEditing(true);
+      }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Consultation unavailable');
     }
   }, [id]);
+
+  useEffect(() => {
+    void loadConsultationData();
+  }, [loadConsultationData]);
+
+  useEffect(() => {
+    if (backendConsultation?.thread_status !== 'processing') return;
+    const timer = setInterval(() => {
+      void loadConsultationData();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [backendConsultation?.thread_status, loadConsultationData]);
 
   // Principal-scoped load of this consultation's recommendation: the backend
   // returns only rows the signed-in clinician recommended themselves.
@@ -666,6 +680,19 @@ export function ConsultationReviewPage() {
                 </span>
               )}
             </div>
+
+            {/* Background Worker Processing Banner */}
+            {backendConsultation.thread_status === 'processing' && (
+              <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5 mb-4">
+                <div className="flex items-center text-primary font-bold text-xs mb-1">
+                  <Clock className="w-4 h-4 mr-1.5 animate-spin shrink-0" />
+                  Background AI Pipeline Running (B2 → B5)
+                </div>
+                <p className="text-xs text-text-navy leading-relaxed">
+                  EHR retrieval, hybrid medical KB search, LLM drafting, and DeBERTa NLI verification are executing in the worker queue. This view refreshes automatically.
+                </p>
+              </div>
+            )}
 
             {/* Clinical Safety Gate Alert if Draft Suppressed */}
             {isManualRequired && (

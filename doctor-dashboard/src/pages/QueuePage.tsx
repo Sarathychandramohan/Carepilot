@@ -1,10 +1,10 @@
 import { useState, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { Search, AlertOctagon, Wifi, WifiOff } from 'lucide-react';
+import { Search, AlertOctagon, Wifi, WifiOff, Loader2 } from 'lucide-react';
 import { UrgencyLevel, ConsultationStatus, Consultation } from '../types';
 import { consultationApi } from '../services/api/consultationApi';
-import { API_BASE_URL } from '../services/api/apiClient';
+import { API_BASE_URL, apiClient } from '../services/api/apiClient';
 
 const STATUS_TO_BACKEND: Record<string, string> = {
   all: 'all',
@@ -62,11 +62,15 @@ export function QueuePage() {
 
   useEffect(() => {
     let ws: WebSocket | null = null;
-    const token = localStorage.getItem('carepilot:access-token');
-    if (token) {
+    let active = true;
+    void (async () => {
       try {
-        const wsBase = API_BASE_URL.replace(/^http/, 'ws');
-        ws = new WebSocket(`${wsBase}/ws/queue?token=${encodeURIComponent(token)}`);
+        const { ticket } = await apiClient.post<{ ticket: string }>('/ws/queue/ticket');
+        if (!active || !ticket) return;
+        const wsBase = API_BASE_URL
+          ? API_BASE_URL.replace(/^http/, 'ws')
+          : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
+        ws = new WebSocket(`${wsBase}/ws/queue?ticket=${encodeURIComponent(ticket)}`);
         ws.onopen = () => setWsLive(true);
         ws.onclose = () => setWsLive(false);
         ws.onerror = () => setWsLive(false);
@@ -76,9 +80,10 @@ export function QueuePage() {
       } catch {
         setWsLive(false);
       }
-    }
+    })();
 
     return () => {
+      active = false;
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
         ws.close();
       }
@@ -197,18 +202,18 @@ export function QueuePage() {
         </select>
       </div>
 
-      <div className="bg-white shadow-sm rounded-lg border border-border-subtle overflow-hidden">
+      <div className="bg-white shadow-sm rounded-lg border border-border-subtle overflow-x-auto w-full">
         {filtered.length === 0 ? (
           <div className="p-8 text-center text-text-muted">No consultations match this filter.</div>
         ) : (
           <table className="min-w-full divide-y divide-border-subtle">
             <thead className="bg-gray-50">
               <tr>
-                <th className="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Patient</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Query / Thread</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Urgency &amp; Gate</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Status</th>
-                <th className="px-6 py-3 text-right text-xs font-medium text-text-muted uppercase tracking-wider">Action</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Patient</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Query / Thread</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Urgency &amp; Gate</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-text-muted uppercase tracking-wider">Status</th>
+                <th className="px-4 py-3 text-right text-xs font-medium text-text-muted uppercase tracking-wider">Action</th>
               </tr>
             </thead>
             <tbody className="bg-white divide-y divide-border-subtle">
@@ -222,21 +227,21 @@ export function QueuePage() {
                       isHigh && c.status === 'doctor_review' ? 'bg-red-50/50 border-l-4 border-l-red-500 font-medium' : ''
                     }`}
                   >
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-3.5 whitespace-nowrap">
                       <div className="font-bold text-text-navy flex items-center">
                         {c.patientName}
                         {isHigh && <AlertOctagon className="w-4 h-4 text-urgent ml-1.5 shrink-0" />}
                       </div>
                     </td>
-                    <td className="px-6 py-4">
-                      <div className="text-sm text-text-navy truncate max-w-xs">{c.query}</div>
+                    <td className="px-4 py-3.5">
+                      <div className="text-sm text-text-navy truncate max-w-[200px] xl:max-w-xs">{c.query}</div>
                       {c.turnCount && c.turnCount > 1 && (
                         <span className="text-[10px] text-purple-700 font-bold bg-purple-100 px-1.5 py-0.5 rounded">
                           Multi-Turn Thread ({c.turnCount} turns)
                         </span>
                       )}
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 py-3.5 whitespace-nowrap">
                       <div className="flex flex-col items-start space-y-1">
                         <span
                           className={`text-xs px-2.5 py-1 rounded-full font-bold ${
@@ -261,12 +266,18 @@ export function QueuePage() {
                         )}
                       </div>
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <span className="text-xs px-2 py-1 bg-gray-100 rounded-full font-medium text-text-muted capitalize">
-                        {String(c.threadStatus || c.status).replace(/_/g, ' ')}
-                      </span>
+                    <td className="px-4 py-3.5 whitespace-nowrap">
+                      {c.threadStatus === 'processing' ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 bg-blue-50 text-primary border border-blue-200 rounded-full font-semibold">
+                          <Loader2 className="w-3 h-3 animate-spin" /> AI Drafting…
+                        </span>
+                      ) : (
+                        <span className="text-xs px-2 py-1 bg-gray-100 rounded-full font-medium text-text-muted capitalize">
+                          {String(c.threadStatus || c.status).replace(/_/g, ' ')}
+                        </span>
+                      )}
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-right">
+                    <td className="px-4 py-3.5 whitespace-nowrap text-right">
                       <button className="text-primary hover:text-blue-700 font-bold text-sm">
                         {c.status === 'doctor_review' ? 'Review' : 'Open'}
                       </button>

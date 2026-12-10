@@ -1,7 +1,8 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useParams, useNavigate } from 'react-router-dom';
-import { patientApi } from '../services/api/patientApi';
-import { ChevronLeft, AlertTriangle, Download, FileText } from 'lucide-react';
+import { patientApi, ExtractedDocumentTextResponse } from '../services/api/patientApi';
+import { ChevronLeft, AlertTriangle, Download, Eye, FileText, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { ConditionsPanel } from '../components/ConditionsPanel';
 
@@ -10,6 +11,7 @@ const unavailable = <span className="text-text-muted">Unavailable</span>;
 export function PatientWorkspacePage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [extractedPreview, setExtractedPreview] = useState<ExtractedDocumentTextResponse | null>(null);
 
   const { data: ehr, error } = useQuery({
     queryKey: ['patient-ehr', id],
@@ -205,16 +207,31 @@ export function PatientWorkspacePage() {
                     </div>
                   </div>
                 </div>
-                <button
-                  onClick={() => {
-                    void patientApi.downloadDocument(ehr.id, doc.id, doc.filename).catch((err) => {
-                      toast.error(err instanceof Error ? err.message : 'Download failed');
-                    });
-                  }}
-                  className="px-3 py-1.5 bg-white border border-border-subtle rounded-md text-xs font-semibold text-primary hover:bg-blue-50 flex items-center shrink-0"
-                >
-                  <Download className="w-3.5 h-3.5 mr-1.5" /> Download
-                </button>
+                <div className="flex items-center space-x-2 shrink-0">
+                  <button
+                    onClick={() => {
+                      void patientApi
+                        .getExtractedDocumentText(ehr.id, doc.id)
+                        .then(setExtractedPreview)
+                        .catch((err) => {
+                          toast.error(err instanceof Error ? err.message : 'Extracted text unavailable');
+                        });
+                    }}
+                    className="px-3 py-1.5 bg-white border border-border-subtle rounded-md text-xs font-semibold text-text-navy hover:bg-gray-100 flex items-center"
+                  >
+                    <Eye className="w-3.5 h-3.5 mr-1.5" /> Extracted Text
+                  </button>
+                  <button
+                    onClick={() => {
+                      void patientApi.downloadDocument(ehr.id, doc.id, doc.filename).catch((err) => {
+                        toast.error(err instanceof Error ? err.message : 'Download failed');
+                      });
+                    }}
+                    className="px-3 py-1.5 bg-white border border-border-subtle rounded-md text-xs font-semibold text-primary hover:bg-blue-50 flex items-center"
+                  >
+                    <Download className="w-3.5 h-3.5 mr-1.5" /> Download
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -222,6 +239,33 @@ export function PatientWorkspacePage() {
           <p className="text-sm text-text-muted">No patient documents have been uploaded yet.</p>
         )}
       </Section>
+
+      {extractedPreview && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-border-subtle max-w-2xl w-full p-5 shadow-xl space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-text-navy">{extractedPreview.filename}</h3>
+                <p className="text-xs text-text-muted mt-0.5">
+                  Extraction status: {extractedPreview.extractionStatus}
+                  {extractedPreview.extractionEngine ? ` · Engine: ${extractedPreview.extractionEngine}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExtractedPreview(null)}
+                className="p-1.5 rounded-lg hover:bg-gray-100 text-text-muted"
+                aria-label="Close extracted text preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <pre className="bg-gray-50 border border-border-subtle rounded-lg p-3 text-xs text-text-navy whitespace-pre-wrap max-h-96 overflow-y-auto">
+              {extractedPreview.extractedText.trim() || 'No extracted text available.'}
+            </pre>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

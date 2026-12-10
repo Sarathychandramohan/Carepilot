@@ -1,10 +1,10 @@
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, Alert } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Modal, Platform } from 'react-native';
 import { useCallback, useEffect, useState } from 'react';
 import * as DocumentPicker from 'expo-document-picker';
 import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../../../constants/colors';
 import { useAuthStore } from '../../../store/authStore';
-import { documentApi, PatientDocumentItem } from '../../../services/api/documentApi';
+import { documentApi, ExtractedTextResponse, PatientDocumentItem } from '../../../services/api/documentApi';
 
 async function uriToBase64(uri: string): Promise<string> {
   const response = await fetch(uri);
@@ -27,6 +27,9 @@ export default function DocumentsScreen() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<ExtractedTextResponse | null>(null);
+  const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadDocs = useCallback(async () => {
@@ -83,6 +86,45 @@ export default function DocumentsScreen() {
     }
   };
 
+  const handleViewText = async (doc: PatientDocumentItem) => {
+    if (!user || previewLoadingId) return;
+    setPreviewLoadingId(doc.id);
+    try {
+      const result = await documentApi.getExtractedText(user.id, doc.id);
+      setPreviewDoc(result);
+    } catch (err) {
+      Alert.alert('Text preview unavailable', err instanceof Error ? err.message : 'Could not load extracted text');
+    } finally {
+      setPreviewLoadingId(null);
+    }
+  };
+
+  const performDelete = async (doc: PatientDocumentItem) => {
+    if (!user || deletingId) return;
+    setDeletingId(doc.id);
+    try {
+      await documentApi.deleteDocument(user.id, doc.id);
+      setDocs(prev => prev.filter(item => item.id !== doc.id));
+    } catch (err) {
+      Alert.alert('Delete failed', err instanceof Error ? err.message : 'Could not delete document');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const confirmDelete = (doc: PatientDocumentItem) => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      if (window.confirm(`Delete "${doc.filename}"?`)) {
+        void performDelete(doc);
+      }
+      return;
+    }
+    Alert.alert('Delete Document', `Remove "${doc.filename}" from your portal?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => void performDelete(doc) },
+    ]);
+  };
+
   return (
     <ScrollView className="flex-1 bg-background p-4">
       <View className="flex-row items-center justify-between mb-4">
@@ -123,19 +165,72 @@ export default function DocumentsScreen() {
               {doc.category} · {(doc.sizeBytes / 1024).toFixed(1)} KB · {new Date(doc.createdAt).toLocaleDateString()}
             </Text>
           </View>
-          <TouchableOpacity
-            onPress={() => void handleDownload(doc)}
-            disabled={downloadingId === doc.id}
-            className="p-2 rounded-lg bg-primary/10"
-          >
-            {downloadingId === doc.id ? (
-              <ActivityIndicator size="small" color={COLORS.PRIMARY} />
-            ) : (
-              <Feather name="download" size={18} color={COLORS.PRIMARY} />
-            )}
-          </TouchableOpacity>
+          <View className="flex-row items-center gap-2">
+            <TouchableOpacity
+              onPress={() => void handleViewText(doc)}
+              disabled={previewLoadingId === doc.id}
+              className="p-2 rounded-lg bg-slate-100"
+              accessibilityLabel={`View extracted text for ${doc.filename}`}
+            >
+              {previewLoadingId === doc.id ? (
+                <ActivityIndicator size="small" color={COLORS.PRIMARY} />
+              ) : (
+                <Feather name="file-text" size={18} color={COLORS.TEXT_SECONDARY} />
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => void handleDownload(doc)}
+              disabled={downloadingId === doc.id}
+              className="p-2 rounded-lg bg-primary/10"
+              accessibilityLabel={`Download ${doc.filename}`}
+            >
+              {downloadingId === doc.id ? (
+                <ActivityIndicator size="small" color={COLORS.PRIMARY} />
+              ) : (
+                <Feather name="download" size={18} color={COLORS.PRIMARY} />
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => confirmDelete(doc)}
+              disabled={deletingId === doc.id}
+              className="p-2 rounded-lg bg-urgent/10"
+              accessibilityLabel={`Delete ${doc.filename}`}
+            >
+              {deletingId === doc.id ? (
+                <ActivityIndicator size="small" color={COLORS.URGENT} />
+              ) : (
+                <Feather name="trash-2" size={18} color={COLORS.URGENT} />
+              )}
+            </TouchableOpacity>
+          </View>
         </View>
       ))}
+
+      <Modal visible={Boolean(previewDoc)} animationType="slide" transparent onRequestClose={() => setPreviewDoc(null)}>
+        <View className="flex-1 bg-black/50 justify-center p-4">
+          <View className="bg-card rounded-2xl p-4 max-h-[80%] border border-border">
+            <View className="flex-row items-center justify-between mb-2">
+              <Text className="text-base font-bold text-textPrimary flex-1 mr-2" numberOfLines={1}>
+                {previewDoc?.filename}
+              </Text>
+              <TouchableOpacity onPress={() => setPreviewDoc(null)} className="px-3 py-1 rounded-lg bg-slate-100">
+                <Text className="text-xs font-semibold text-textPrimary">Close</Text>
+              </TouchableOpacity>
+            </View>
+            <Text className="text-xs text-textSecondary mb-3">
+              Status: {previewDoc?.extractionStatus}
+              {previewDoc?.extractionEngine ? ` · Engine: ${previewDoc.extractionEngine}` : ''}
+            </Text>
+            <ScrollView className="bg-background rounded-xl p-3 border border-border max-h-96">
+              <Text className="text-xs text-textPrimary leading-5">
+                {previewDoc?.extractedText?.trim()
+                  ? previewDoc.extractedText
+                  : 'No extracted text available yet for this document.'}
+              </Text>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }

@@ -1,7 +1,7 @@
 export type UrgencyLevel = 'routine' | 'soon' | 'urgent';
 export type IntentType = 'symptom_query' | 'medication_query' | 'report_query' | 'appointment_request' | 'follow_up';
 export type ConsultationStatus = 'draft' | 'sending' | 'processing' | 'doctor_review' | 'approved' | 'delivered' | 'rejected' | 'error';
-export type ThreadStatus = 'awaiting_doctor' | 'approved' | 'delivered' | 'rejected' | 'patient_replied';
+export type ThreadStatus = 'processing' | 'awaiting_doctor' | 'approved' | 'delivered' | 'rejected' | 'patient_replied';
 export type AppointmentStatus = 'requested' | 'pending' | 'confirmed' | 'rescheduled' | 'cancelled' | 'completed' | 'rejected';
 export type AppointmentRequestStatus = 'pending_doctor_approval' | 'approved' | 'denied' | 'alternative_proposed';
 export type RejectReason = 'factual_correction' | 'insufficient_context' | 'unsafe_response' | 'poor_tone' | 'other';

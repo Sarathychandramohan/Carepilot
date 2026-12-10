@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, ExternalLink, Search, ShieldCheck } from 'lucide-react';
+import { BookOpen, CalendarClock, ExternalLink, FileCheck2, Search, ShieldCheck, X } from 'lucide-react';
 import { apiClient } from '../services/api/apiClient';
 
 interface KBStatsResponse {
@@ -27,13 +27,49 @@ interface KBDocumentRow {
   retrieved_at: string;
 }
 
+interface KBFreshnessResponse {
+  audited_at: string;
+  total_tracked_documents: number;
+  stale_count: number;
+  fresh_count: number;
+  guideline_sla_days: number;
+  patient_ed_sla_days: number;
+}
+
+interface KBGuidelineDoc {
+  doc_id: string;
+  source_name: string;
+  title: string;
+  guideline_version?: string;
+  published_date?: string;
+  source_url?: string;
+}
+
 export function KnowledgeBasePage() {
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
+  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  const [showGuidelines, setShowGuidelines] = useState(false);
 
   const { data: stats } = useQuery({
     queryKey: ['kb', 'stats'],
     queryFn: () => apiClient.get<KBStatsResponse>('/api/kb/stats'),
+  });
+
+  const { data: freshness } = useQuery({
+    queryKey: ['kb', 'freshness'],
+    queryFn: () => apiClient.get<KBFreshnessResponse>('/api/kb/freshness'),
+  });
+
+  const { data: guidelines } = useQuery({
+    queryKey: ['kb', 'guidelines'],
+    queryFn: () => apiClient.get<{ documents: KBGuidelineDoc[]; total_documents?: number }>('/api/kb/guidelines'),
+  });
+
+  const { data: docDetail } = useQuery({
+    queryKey: ['kb', 'document-detail', selectedDocId],
+    queryFn: () => apiClient.get<KBDocumentRow>(`/api/kb/documents/${encodeURIComponent(selectedDocId!)}`),
+    enabled: Boolean(selectedDocId),
   });
 
   const { data: docs = [], isLoading, error } = useQuery({
@@ -60,14 +96,53 @@ export function KnowledgeBasePage() {
             Curated public-domain and clinical authority documents indexed in ChromaDB &amp; BM25 for RAG citation grounding
           </p>
         </div>
-        {stats && (
-          <div className="flex items-center space-x-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {stats && (
             <span className="px-3 py-1.5 rounded-full bg-blue-50 text-primary font-semibold border border-blue-200">
               Snapshot {stats.snapshot_id} · {stats.total_documents} docs · {stats.total_chunks} chunks
             </span>
-          </div>
-        )}
+          )}
+          {freshness && (
+            <span
+              className={`px-3 py-1.5 rounded-full font-semibold border inline-flex items-center ${
+                freshness.stale_count === 0
+                  ? 'bg-green-50 text-success border-green-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              <CalendarClock className="w-3.5 h-3.5 mr-1.5" />
+              SLA: {freshness.fresh_count}/{freshness.total_tracked_documents} fresh ({freshness.stale_count} stale)
+            </span>
+          )}
+          {guidelines?.documents && guidelines.documents.length > 0 && (
+            <button
+              onClick={() => setShowGuidelines((prev) => !prev)}
+              className="px-3 py-1.5 rounded-full bg-white text-text-navy font-semibold border border-border-subtle hover:bg-gray-50 inline-flex items-center"
+            >
+              <FileCheck2 className="w-3.5 h-3.5 mr-1.5 text-primary" />
+              {showGuidelines ? 'Hide Guidelines' : `Clinical Guidelines (${guidelines.documents.length})`}
+            </button>
+          )}
+        </div>
       </div>
+
+      {showGuidelines && guidelines?.documents && (
+        <div className="bg-white rounded-xl border border-border-subtle p-4 space-y-2 shadow-sm">
+          <h2 className="text-sm font-bold text-text-navy">Dated Clinical Practice Guidelines</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {guidelines.documents.map((g) => (
+              <div key={g.doc_id} className="p-3 rounded-lg bg-gray-50 border border-border-subtle text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono font-semibold text-primary">{g.doc_id}</span>
+                  <span className="text-text-muted">{g.published_date || 'Date unavailable'}</span>
+                </div>
+                <div className="font-semibold text-text-navy mt-1">{g.title}</div>
+                <div className="text-text-muted mt-0.5">{g.source_name}{g.guideline_version ? ` · ${g.guideline_version}` : ''}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {stats?.by_source && stats.by_source.length > 0 && (
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
@@ -139,7 +214,13 @@ export function KnowledgeBasePage() {
                 {docs.map((doc) => (
                   <tr key={doc.doc_id} className="hover:bg-gray-50/80">
                     <td className="px-4 py-3 font-mono text-xs font-semibold text-primary whitespace-nowrap">
-                      {doc.doc_id}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDocId(doc.doc_id)}
+                        className="hover:underline text-left"
+                      >
+                        {doc.doc_id}
+                      </button>
                     </td>
                     <td className="px-4 py-3 font-medium text-text-navy">{doc.title}</td>
                     <td className="px-4 py-3">
@@ -172,6 +253,35 @@ export function KnowledgeBasePage() {
           </div>
         )}
       </div>
+
+      {selectedDocId && docDetail && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-border-subtle max-w-xl w-full p-5 shadow-xl space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="font-mono text-xs font-semibold text-primary">{docDetail.doc_id}</div>
+                <h3 className="text-base font-bold text-text-navy mt-0.5">{docDetail.title}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedDocId(null)}
+                className="p-1.5 rounded-lg hover:bg-gray-100 text-text-muted"
+                aria-label="Close document details"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-xs bg-gray-50 p-3 rounded-lg border border-border-subtle">
+              <div><span className="text-text-muted">Source:</span> <span className="font-semibold text-text-navy">{docDetail.source_name}</span></div>
+              <div><span className="text-text-muted">License:</span> <span className="font-semibold text-text-navy">{docDetail.license}</span></div>
+              <div><span className="text-text-muted">Topic:</span> <span className="font-semibold text-text-navy">{docDetail.topic || '—'}</span></div>
+              <div><span className="text-text-muted">Chunks:</span> <span className="font-semibold text-text-navy">{docDetail.chunk_count ?? '—'}</span></div>
+              <div className="col-span-2 break-all"><span className="text-text-muted">SHA-256:</span> <span className="font-mono text-text-navy">{docDetail.sha256}</span></div>
+              <div className="col-span-2"><span className="text-text-muted">Retrieved At:</span> <span className="text-text-navy">{docDetail.retrieved_at}</span></div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

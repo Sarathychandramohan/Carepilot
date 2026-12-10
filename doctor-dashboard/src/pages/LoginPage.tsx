@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
-import { useAuthStore } from '../services/authStore';
+import { triggerAuth0Login, useAuthStore } from '../services/authStore';
+import { API_BASE_URL } from '../services/api/apiClient';
+import { isAuth0Configured } from '../components/Auth0Bridge';
 import { useNavigate } from 'react-router-dom';
-import { Eye, EyeOff, ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff, ShieldCheck, KeyRound } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import toast from 'react-hot-toast';
 
@@ -17,8 +19,38 @@ type LoginForm = z.infer<typeof loginSchema>;
 
 export function LoginPage() {
   const login = useAuthStore(state => state.login);
+  const user = useAuthStore(state => state.user);
   const navigate = useNavigate();
   const [showPassword, setShowPassword] = useState(false);
+  const [localLoginEnabled, setLocalLoginEnabled] = useState(true);
+  const [ssoPending, setSsoPending] = useState(false);
+
+  useEffect(() => {
+    if (user) {
+      navigate('/dashboard', { replace: true });
+    }
+  }, [user, navigate]);
+
+  useEffect(() => {
+    fetch(`${API_BASE_URL}/api/auth/config`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(cfg => {
+        if (cfg && typeof cfg.local_login_enabled === 'boolean') {
+          setLocalLoginEnabled(cfg.local_login_enabled);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const handleSsoLogin = async () => {
+    setSsoPending(true);
+    try {
+      await triggerAuth0Login();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Auth0 SSO unavailable');
+      setSsoPending(false);
+    }
+  };
 
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
@@ -46,6 +78,24 @@ export function LoginPage() {
 
       <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
         <div className="bg-white py-8 px-6 shadow-lg border border-border-subtle/80 rounded-2xl sm:px-10">
+          {isAuth0Configured && (
+            <div className={localLoginEnabled ? 'mb-6 pb-6 border-b border-border-subtle' : ''}>
+              <button
+                type="button"
+                disabled={ssoPending}
+                onClick={() => void handleSsoLogin()}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg shadow-sm text-sm font-bold text-white bg-text-navy hover:bg-slate-800 disabled:opacity-50"
+              >
+                <KeyRound className="w-4 h-4" />
+                {ssoPending ? 'Redirecting to Auth0…' : 'Sign in with Auth0 SSO (OIDC)'}
+              </button>
+              <p className="mt-2 text-[11px] text-center text-text-muted">
+                Production Universal Login with PKCE &amp; RS256 JWKS verification
+              </p>
+            </div>
+          )}
+
+          {localLoginEnabled ? (
           <form className="space-y-5" onSubmit={handleSubmit(onSubmit)}>
             <div>
               <label className="block text-sm font-semibold text-text-navy">Username or email</label>
@@ -89,6 +139,11 @@ export function LoginPage() {
               {isSubmitting ? 'Authenticating…' : 'Sign in to Workspace'}
             </button>
           </form>
+          ) : !isAuth0Configured ? (
+            <p className="text-sm text-urgent text-center font-medium">
+              OIDC-only mode is active on the backend, but VITE_AUTH0_DOMAIN / VITE_AUTH0_CLIENT_ID are not configured.
+            </p>
+          ) : null}
 
           <div className="mt-6 pt-4 border-t border-border-subtle flex items-start space-x-2 text-xs text-text-muted">
             <ShieldCheck className="w-4 h-4 text-secondary shrink-0 mt-0.5" />

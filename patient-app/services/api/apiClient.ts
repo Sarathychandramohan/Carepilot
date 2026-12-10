@@ -1,8 +1,18 @@
 import { Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  getAccessToken,
+  getRefreshToken,
+  setAuthTokens,
+} from '../auth/tokenStorage';
 
 const DEFAULT_URL = Platform.OS === 'android' ? 'http://10.0.2.2:8000' : 'http://localhost:8000';
-export const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || DEFAULT_URL;
+const _rawExpoApiUrl = process.env.EXPO_PUBLIC_API_URL;
+export const API_BASE_URL =
+  _rawExpoApiUrl !== undefined
+    ? _rawExpoApiUrl === '/'
+      ? ''
+      : _rawExpoApiUrl.replace(/\/$/, '')
+    : DEFAULT_URL;
 
 export interface RequestOptions extends RequestInit {
   params?: Record<string, string | number | boolean | undefined>;
@@ -30,7 +40,7 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): voi
 
 async function tryRefreshAccessToken(): Promise<string | null> {
   if (refreshInFlight) return refreshInFlight;
-  const refreshToken = await AsyncStorage.getItem('carepilot:refresh-token');
+  const refreshToken = await getRefreshToken();
   if (!refreshToken) return null;
 
   refreshInFlight = (async () => {
@@ -43,10 +53,7 @@ async function tryRefreshAccessToken(): Promise<string | null> {
       if (!resp.ok) return null;
       const data = await resp.json();
       if (!data?.access_token) return null;
-      await AsyncStorage.setItem('carepilot:access-token', data.access_token);
-      if (data.refresh_token) {
-        await AsyncStorage.setItem('carepilot:refresh-token', data.refresh_token);
-      }
+      await setAuthTokens(data.access_token, data.refresh_token);
       return data.access_token as string;
     } catch {
       return null;
@@ -76,7 +83,7 @@ async function request<T>(endpoint: string, options: RequestOptions = {}, allowR
   }
 
   const defaultHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-  const token = await AsyncStorage.getItem('carepilot:access-token');
+  const token = await getAccessToken();
   if (token) defaultHeaders.Authorization = `Bearer ${token}`;
 
   const response = await fetch(url, {
@@ -140,7 +147,7 @@ export const apiClient = {
     request<T>(endpoint, { method: 'DELETE', ...options }),
 
   fetchBlob: async (endpoint: string, allowRefresh = true): Promise<Blob> => {
-    const token = await AsyncStorage.getItem('carepilot:access-token');
+    const token = await getAccessToken();
     const headers: Record<string, string> = {};
     if (token) headers.Authorization = `Bearer ${token}`;
 

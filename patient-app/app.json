@@ -2,6 +2,7 @@
   "expo": {
     "name": "patient-app",
     "slug": "patient-app",
+    "scheme": "carepilotpatient",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
@@ -15,7 +16,8 @@
     "plugins": [
       "expo-router",
       "expo-font",
-      "expo-asset"
+      "expo-asset",
+      "expo-web-browser"
     ]
   }
 }

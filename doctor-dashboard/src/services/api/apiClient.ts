@@ -1,4 +1,12 @@
-export const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || 'http://localhost:8000';
+const _rawApiUrl = (import.meta as any).env?.VITE_API_URL;
+export const API_BASE_URL =
+  _rawApiUrl !== undefined && String(_rawApiUrl).length > 0
+    ? String(_rawApiUrl) === '/'
+      ? ''
+      : String(_rawApiUrl).replace(/\/$/, '')
+    : _rawApiUrl === ''
+      ? ''
+      : 'http://localhost:8000';
 
 export interface RequestOptions extends RequestInit {
   params?: Record<string, string | number | boolean | undefined>;
@@ -17,11 +25,29 @@ export class ApiError extends Error {
 }
 
 type UnauthorizedHandler = () => void;
+type TokenProvider = () => Promise<string | null>;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
+let tokenProvider: TokenProvider | null = null;
 let refreshInFlight: Promise<string | null> | null = null;
 
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler;
+}
+
+export function setTokenProvider(provider: TokenProvider | null): void {
+  tokenProvider = provider;
+}
+
+export async function getAccessToken(): Promise<string | null> {
+  if (tokenProvider) {
+    try {
+      const oidcToken = await tokenProvider();
+      if (oidcToken) return oidcToken;
+    } catch {
+      return null;
+    }
+  }
+  return localStorage.getItem('carepilot:access-token');
 }
 
 async function tryRefreshAccessToken(): Promise<string | null> {
@@ -72,7 +98,7 @@ async function request<T>(endpoint: string, options: RequestOptions = {}, allowR
   }
 
   const defaultHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-  const token = localStorage.getItem('carepilot:access-token');
+  const token = await getAccessToken();
   if (token) defaultHeaders.Authorization = `Bearer ${token}`;
 
   const response = await fetch(url, {
@@ -83,7 +109,7 @@ async function request<T>(endpoint: string, options: RequestOptions = {}, allowR
     },
   });
 
-  if (response.status === 401 && 'Authorization' in defaultHeaders && allowRefresh) {
+  if (response.status === 401 && 'Authorization' in defaultHeaders && allowRefresh && !tokenProvider) {
     const nextToken = await tryRefreshAccessToken();
     if (nextToken) {
       return request<T>(endpoint, options, false);

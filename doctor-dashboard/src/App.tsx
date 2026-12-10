@@ -27,7 +27,11 @@ function App() {
   return (
     <ErrorBoundary>
       <BrowserRouter>
-        <Toaster position="top-right" />
+        <Toaster
+          position="top-right"
+          containerStyle={{ top: 72, right: 20 }}
+          toastOptions={{ duration: 4000 }}
+        />
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           

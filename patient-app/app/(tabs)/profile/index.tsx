@@ -1,7 +1,7 @@
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, TextInput, Alert } from 'react-native';
 import { useEffect, useState } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAuthStore } from '../../../store/authStore';
+import { setAuthTokens } from '../../../services/auth/tokenStorage';
 import { patientApi, PatientEhrData } from '../../../services/api/patientApi';
 import { apiClient } from '../../../services/api/apiClient';
 import { Feather } from '@expo/vector-icons';
@@ -50,10 +50,7 @@ export default function ProfileScreen() {
         payload
       );
       if (updated.access_token) {
-        await AsyncStorage.setItem('carepilot:access-token', updated.access_token);
-      }
-      if (updated.refresh_token) {
-        await AsyncStorage.setItem('carepilot:refresh-token', updated.refresh_token);
+        await setAuthTokens(updated.access_token, updated.refresh_token);
       }
       if (updated.full_name) {
         updateDisplayName(updated.full_name);
