@@ -78,6 +78,7 @@ jobs:
                  backend/tests/test_item4_scripts_dual_db.py \
                  backend/tests/test_item5_cleanups.py \
                  backend/tests/test_tier2_bugfixes.py \
+                 backend/tests/test_lab_retrieval_and_med_dedup.py \
                  -v
 
   doctor-dashboard:

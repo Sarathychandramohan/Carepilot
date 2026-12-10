@@ -88,6 +88,7 @@ export function ConsultationReviewPage() {
   const [isApptSubmitting, setIsApptSubmitting] = useState(false);
   const [isEditingApptTime, setIsEditingApptTime] = useState(false);
   const [revisedApptAt, setRevisedApptAt] = useState('');
+  const [showAllLabs, setShowAllLabs] = useState(false);
 
   useEffect(() => {
     const pid = backendConsultation?.patient_id;
@@ -529,47 +530,96 @@ export function ConsultationReviewPage() {
           <div className="mb-6">
             <h3 className="text-sm font-semibold text-text-muted uppercase mb-2">Medications</h3>
             <ul className="space-y-1">
-              {effectivePatient.medications.map(m => (
-                <li key={m.id} className="text-sm text-text-navy bg-gray-50 px-2 py-1 rounded">
-                  {m.name || 'Name unavailable'} · dose {m.dosage || 'unavailable'} · frequency {m.frequency || 'unavailable'}
-                </li>
-              ))}
-              {effectivePatient.medications.length === 0 && <li className="text-xs text-text-muted">No medication records returned; medication status is unavailable.</li>}
+              {(() => {
+                const seen = new Set<string>();
+                const sortedMeds = [...effectivePatient.medications].sort(
+                  (a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active))
+                );
+                const uniqueMeds = sortedMeds.filter(m => {
+                  const key = (m.name || '').trim().toLowerCase();
+                  if (!key || seen.has(key)) return false;
+                  seen.add(key);
+                  return true;
+                });
+                if (uniqueMeds.length === 0) {
+                  return <li className="text-xs text-text-muted">No medication records returned; medication status is unavailable.</li>;
+                }
+                return uniqueMeds.map(m => (
+                  <li key={m.id} className="text-sm text-text-navy bg-gray-50 px-2.5 py-1.5 rounded flex items-start justify-between gap-2">
+                    <span>{m.name || 'Name unavailable'}</span>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold shrink-0 ${m.active ? 'bg-green-100 text-success' : 'bg-gray-200 text-text-muted'}`}>
+                      {m.active ? 'Active' : 'Past'}
+                    </span>
+                  </li>
+                ));
+              })()}
             </ul>
           </div>
 
           <div>
-            <h3 className="text-sm font-semibold text-text-muted uppercase mb-2">Recent Labs</h3>
-            {effectivePatient.labResults.length > 0 ? (
-              <div className="space-y-3">
-                {effectivePatient.labResults.slice(0, 5).map(lab => (
-                  <div key={lab.id} className="p-3 border border-border-subtle rounded-md bg-white">
-                    <div className="flex justify-between items-center mb-1">
-                      <span className="text-sm font-medium text-text-navy truncate max-w-[180px]">{lab.testName}</span>
-                       <span className="text-xs text-text-muted">{lab.date || 'Date unavailable'}</span>
-                    </div>
-                    <div className="flex items-baseline justify-between">
-                      <div className="flex items-baseline space-x-2">
-                        <span className={cn("text-lg font-bold", lab.isOutOfRange ? "text-urgent" : "text-text-navy")}>
-                          {lab.value} {lab.unit}
-                        </span>
-                         {lab.referenceMin != null && lab.referenceMax != null && (
-                          <span className="text-[11px] text-text-muted font-mono">
-                            [{lab.referenceMin}-{lab.referenceMax}]
-                          </span>
-                        )}
-                      </div>
-                       {lab.isOutOfRange === true && (
-                        <span className="text-[10px] bg-red-100 text-urgent px-1.5 py-0.5 rounded font-bold uppercase">
-                          Abnormal
-                        </span>
-                       )}
-                       {lab.isOutOfRange == null && <span className="text-[10px] text-text-muted">Flag unavailable</span>}
-                    </div>
+            {(() => {
+              const nonClinicalRe = /PRAPARE|DALY|QOLS|QALY|Housing status|Employment status|Preferred language|Primary insurance|Education|Transportation|Stress level|Hispanic or Latino|Race|Address|total income/i;
+              const seenLabs = new Set<string>();
+              const uniqueLabs = effectivePatient.labResults.filter(lab => {
+                const key = (lab.testName || '').trim().toLowerCase();
+                if (!key || seenLabs.has(key)) return false;
+                seenLabs.add(key);
+                return true;
+              });
+              const clinicalLabs = uniqueLabs.filter(lab => !nonClinicalRe.test(lab.testName || ''));
+              const displaySource = clinicalLabs.length > 0 ? clinicalLabs : uniqueLabs;
+              const visibleLabs = showAllLabs ? displaySource : displaySource.slice(0, 8);
+              return (
+                <>
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-sm font-semibold text-text-muted uppercase">
+                      Recent Labs &amp; Vitals ({displaySource.length})
+                    </h3>
+                    {displaySource.length > 8 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllLabs(prev => !prev)}
+                        className="text-xs font-semibold text-primary hover:underline"
+                      >
+                        {showAllLabs ? 'Show top 8' : `Show all (${displaySource.length})`}
+                      </button>
+                    )}
                   </div>
-                ))}
-              </div>
-            ) : <p className="text-xs text-text-muted">No recent laboratory records were returned. This is not a negative clinical finding.</p>}
+                  {visibleLabs.length > 0 ? (
+                    <div className="space-y-2.5">
+                      {visibleLabs.map(lab => (
+                        <div key={lab.id} className="p-3 border border-border-subtle rounded-md bg-white">
+                          <div className="flex justify-between items-center mb-1 gap-2">
+                            <span className="text-sm font-medium text-text-navy truncate">{lab.testName}</span>
+                            <span className="text-xs text-text-muted shrink-0">{lab.date || 'Date unavailable'}</span>
+                          </div>
+                          <div className="flex items-baseline justify-between">
+                            <div className="flex items-baseline space-x-2">
+                              <span className={cn("text-base font-bold", lab.isOutOfRange ? "text-urgent" : "text-text-navy")}>
+                                {lab.value} {lab.unit}
+                              </span>
+                              {lab.referenceMin != null && lab.referenceMax != null && (
+                                <span className="text-[11px] text-text-muted font-mono">
+                                  [{lab.referenceMin}-{lab.referenceMax}]
+                                </span>
+                              )}
+                            </div>
+                            {lab.isOutOfRange === true && (
+                              <span className="text-[10px] bg-red-100 text-urgent px-1.5 py-0.5 rounded font-bold uppercase">
+                                Abnormal
+                              </span>
+                            )}
+                            {lab.isOutOfRange == null && <span className="text-[10px] text-text-muted">Flag unavailable</span>}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-text-muted">No recent laboratory records were returned. This is not a negative clinical finding.</p>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           <div className="mt-6">

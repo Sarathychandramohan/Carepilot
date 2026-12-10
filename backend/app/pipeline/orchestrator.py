@@ -279,6 +279,7 @@ def _run_clinical_stages(
                 db=ehr_session,
                 secondary_intent=intent_result.get("secondary_intent"),
                 is_dual_intent=intent_result.get("is_dual_intent", False),
+                query_text=query_text,
             )
             doc_chunks = retrieve_patient_document_chunks(
                 patient_id=patient_id,

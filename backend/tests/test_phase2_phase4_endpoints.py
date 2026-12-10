@@ -26,6 +26,23 @@ from backend.app.db.session import SessionLocal
 from backend.app.main import app
 
 
+def _resolve_test_users() -> tuple[int, int, int, int]:
+    """Return (doc_id, pat_uid, pat_token_ver, other_pat_uid) from live users table."""
+    with SessionLocal() as db:
+        doc = db.query(User).filter(User.role == "doctor", User.is_active.is_(True)).order_by(User.id.asc()).first()
+        pat = db.query(User).filter(
+            User.patient_id == "000cb105-0f6a-e089-2701-7fa5fdf7ec03",
+            User.is_active.is_(True),
+        ).first()
+        other = db.query(User).filter(
+            User.role == "patient",
+            User.patient_id != "000cb105-0f6a-e089-2701-7fa5fdf7ec03",
+            User.is_active.is_(True),
+        ).order_by(User.id.asc()).first()
+        assert doc is not None and pat is not None and other is not None
+        return doc.id, pat.id, int(getattr(pat, "token_version", 1) or 1), other.id
+
+
 def test_health_endpoint():
     client = TestClient(app)
     resp = client.get("/health")
@@ -41,8 +58,9 @@ def test_health_endpoint():
 
 def test_analytics_endpoints_require_clinician():
     client = TestClient(app)
-    pat_token = create_access_token(1002)
-    doc_token = create_access_token(1001)
+    doc_id, pat_uid, pat_ver, _ = _resolve_test_users()
+    pat_token = create_access_token(pat_uid, token_version=pat_ver)
+    doc_token = create_access_token(doc_id)
 
     assert client.get("/api/analytics/summary", headers={"Authorization": f"Bearer {pat_token}"}).status_code == 403
     summary = client.get("/api/analytics/summary", headers={"Authorization": f"Bearer {doc_token}"})
@@ -58,14 +76,10 @@ def test_refresh_token_and_token_version_revocation():
     client = TestClient(app)
     _GLOBAL_LIMITER.reset()
 
-    db = SessionLocal()
-    user = db.query(User).filter(User.id == 1002).first()
-    assert user is not None
-    ver = int(getattr(user, "token_version", 1) or 1)
-    db.close()
+    _, pat_uid, ver, _ = _resolve_test_users()
 
-    access = create_access_token(1002, token_version=ver)
-    refresh = create_refresh_token(1002, token_version=ver)
+    access = create_access_token(pat_uid, token_version=ver)
+    refresh = create_refresh_token(pat_uid, token_version=ver)
 
     # Access token cannot be used on /api/auth/refresh
     assert client.post("/api/auth/refresh", json={"refresh_token": access}).status_code == 401
@@ -76,8 +90,8 @@ def test_refresh_token_and_token_version_revocation():
     assert ok.json()["refresh_token"]
 
     # Stale token_version is rejected on both access and refresh endpoints
-    stale_access = create_access_token(1002, token_version=ver + 99)
-    stale_refresh = create_refresh_token(1002, token_version=ver + 99)
+    stale_access = create_access_token(pat_uid, token_version=ver + 99)
+    stale_refresh = create_refresh_token(pat_uid, token_version=ver + 99)
     assert client.get(
         "/api/patient/000cb105-0f6a-e089-2701-7fa5fdf7ec03/documents",
         headers={"Authorization": f"Bearer {stale_access}"},
@@ -87,13 +101,14 @@ def test_refresh_token_and_token_version_revocation():
 
 def test_profile_update_roundtrip():
     client = TestClient(app)
+    _, pat_uid, ver, _ = _resolve_test_users()
     db = SessionLocal()
-    user = db.query(User).filter(User.id == 1002).first()
-    ver = int(getattr(user, "token_version", 1) or 1)
+    user = db.query(User).filter(User.id == pat_uid).first()
+    assert user is not None
     orig_name = user.full_name
     db.close()
 
-    headers = {"Authorization": f"Bearer {create_access_token(1002, token_version=ver)}"}
+    headers = {"Authorization": f"Bearer {create_access_token(pat_uid, token_version=ver)}"}
     try:
         r = client.patch("/api/auth/profile", json={"full_name": "Updated Test Name"}, headers=headers)
         assert r.status_code == 200
@@ -109,10 +124,9 @@ def test_multiturn_reply_and_redflag_upgrade():
     pat_id = "000cb105-0f6a-e089-2701-7fa5fdf7ec03"
     now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
-    user = db.query(User).filter(User.id == 1002).first()
-    ver = int(getattr(user, "token_version", 1) or 1)
-    pat_headers = {"Authorization": f"Bearer {create_access_token(1002, token_version=ver)}"}
-    other_headers = {"Authorization": f"Bearer {create_access_token(1003)}"}
+    doc_id, pat_uid, ver, other_uid = _resolve_test_users()
+    pat_headers = {"Authorization": f"Bearer {create_access_token(pat_uid, token_version=ver)}"}
+    other_headers = {"Authorization": f"Bearer {create_access_token(other_uid)}"}
 
     try:
         db.add(
@@ -156,7 +170,7 @@ def test_multiturn_reply_and_redflag_upgrade():
         assert len(thread.json()["messages"]) == 3
         assert [m["role"] for m in thread.json()["messages"]] == ["patient", "doctor", "patient"]
 
-        doc_headers = {"Authorization": f"Bearer {create_access_token(1001)}"}
+        doc_headers = {"Authorization": f"Bearer {create_access_token(doc_id)}"}
         doc_thread = client.get(f"/api/conversations/{cid}", headers=doc_headers)
         assert doc_thread.status_code == 200
         assert len(doc_thread.json()["messages"]) == 3
@@ -173,7 +187,8 @@ def test_rejected_consultation_masks_internal_reason_from_patient():
     cid = str(uuid.uuid4())
     pat_id = "000cb105-0f6a-e089-2701-7fa5fdf7ec03"
     now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-    pat_headers = {"Authorization": f"Bearer {create_access_token(1002)}"}
+    _, pat_uid, pat_ver, _ = _resolve_test_users()
+    pat_headers = {"Authorization": f"Bearer {create_access_token(pat_uid, token_version=pat_ver)}"}
     try:
         db.add(
             Consultation(
@@ -210,7 +225,8 @@ def test_websocket_queue_auth_and_snapshot():
     except WebSocketDisconnect as exc:
         assert exc.code == 1008
 
-    doc_token = create_access_token(1001)
+    doc_id, _, _, _ = _resolve_test_users()
+    doc_token = create_access_token(doc_id)
     with client.websocket_connect(f"/ws/queue?token={doc_token}") as ws:
         msg = ws.receive_json()
         assert msg["type"] == "queue_snapshot"
@@ -222,7 +238,8 @@ def test_patient_documents_upload_download_and_idor():
     _GLOBAL_LIMITER.reset()
     pat_id = "000cb105-0f6a-e089-2701-7fa5fdf7ec03"
     other_id = "0126af27-a469-d3f6-eed8-af0a1c46dad8"
-    headers = {"Authorization": f"Bearer {create_access_token(1002)}"}
+    _, pat_uid, pat_ver, _ = _resolve_test_users()
+    headers = {"Authorization": f"Bearer {create_access_token(pat_uid, token_version=pat_ver)}"}
     b64 = base64.b64encode(b"Sample clinical document").decode()
 
     assert (
@@ -276,8 +293,9 @@ def test_approval_version_invalidation_and_queue_status_filter():
     cid = str(uuid.uuid4())
     pat_id = "000cb105-0f6a-e089-2701-7fa5fdf7ec03"
     now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-    doc_headers = {"Authorization": f"Bearer {create_access_token(1001)}"}
-    pat_headers = {"Authorization": f"Bearer {create_access_token(1002)}"}
+    doc_id, pat_uid, pat_ver, _ = _resolve_test_users()
+    doc_headers = {"Authorization": f"Bearer {create_access_token(doc_id)}"}
+    pat_headers = {"Authorization": f"Bearer {create_access_token(pat_uid, token_version=pat_ver)}"}
 
     try:
         db.add(
@@ -362,8 +380,9 @@ def test_kb_citations_and_claim_support_review():
     cid = str(uuid.uuid4())
     pat_id = "000cb105-0f6a-e089-2701-7fa5fdf7ec03"
     now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-    doc_headers = {"Authorization": f"Bearer {create_access_token(1001)}"}
-    pat_headers = {"Authorization": f"Bearer {create_access_token(1002)}"}
+    doc_id, pat_uid, pat_ver, _ = _resolve_test_users()
+    doc_headers = {"Authorization": f"Bearer {create_access_token(doc_id)}"}
+    pat_headers = {"Authorization": f"Bearer {create_access_token(pat_uid, token_version=pat_ver)}"}
 
     try:
         # Patients cannot query clinician KB catalog directly

@@ -241,6 +241,39 @@ async def list_patient_consultations(
     return results
 
 
+def _dedupe_medications(prescriptions: list[Prescription], patient_id: str) -> list[dict]:
+    """Return each unique medication once, preferring active prescriptions and most recent start_date."""
+    ordered = sorted(
+        prescriptions,
+        key=lambda p: (
+            p.stop_date is None,
+            p.start_date.date() if hasattr(p.start_date, "date") else (p.start_date or datetime.date.min),
+        ),
+        reverse=True,
+    )
+    seen: set[str] = set()
+    items: list[dict] = []
+    for p in ordered:
+        name_key = (p.description or "").strip().lower()
+        if name_key in seen:
+            continue
+        seen.add(name_key)
+        items.append(
+            {
+                "id": p.id,
+                "patientId": patient_id,
+                "name": p.description,
+                "dosage": None,
+                "frequency": None,
+                "startDate": str(p.start_date.date()) if p.start_date else None,
+                "stopDate": str(p.stop_date.date()) if p.stop_date else None,
+                "active": p.stop_date is None,
+                "reasonDescription": p.reason_description,
+            }
+        )
+    return items
+
+
 @router.get("/{patient_id}/ehr", response_model=dict)
 async def get_patient_ehr(
     patient_id: str,
@@ -361,20 +394,7 @@ async def get_patient_ehr(
             "byCategory": by_category,
         },
         "conditions": condition_items,
-        "medications": [
-            {
-                "id": p.id,
-                "patientId": patient.id,
-                "name": p.description,
-                "dosage": None,
-                "frequency": None,
-                "startDate": str(p.start_date.date()) if p.start_date else None,
-                "stopDate": str(p.stop_date.date()) if p.stop_date else None,
-                "active": p.stop_date is None,
-                "reasonDescription": p.reason_description,
-            }
-            for p in prescriptions
-        ],
+        "medications": _dedupe_medications(prescriptions, patient.id),
         "labResults": [
             {
                 "id": l.id,

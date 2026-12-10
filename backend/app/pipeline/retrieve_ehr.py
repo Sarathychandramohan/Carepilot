@@ -11,6 +11,7 @@ Skipped entirely when ablation_config == "no_ehr".
 from __future__ import annotations
 
 import datetime
+import re
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
@@ -77,7 +78,30 @@ LOINC_SPECIMEN_ALIASES: dict[str, list[str]] = {
     "6298-4": ["2823-3"],
     "2947-0": ["2951-2"],    # Sodium (Blood <-> Serum/Plasma)
     "2951-2": ["2947-0"],
+    "49765-1": ["17861-6"],  # Calcium (Blood <-> Serum/Plasma)
+    "17861-6": ["49765-1"],
+    "8480-6": ["8462-4"],    # Systolic <-> Diastolic BP
+    "8462-4": ["8480-6"],
 }
+
+_NON_CLINICAL_SURVEY_CODES = (
+    "DALY", "QOLS", "QALY", "71802-3", "56799-0", "67875-5", "93029-7",
+    "56051-6", "82589-3", "93033-9", "93035-4", "54899-0", "93038-8",
+    "93030-5", "63512-8", "93031-3", "93026-3", "93034-7", "93027-1",
+    "76437-3", "93028-9", "76501-6", "32624-9", "63586-2",
+)
+
+_LAB_QUERY_HINT_RE = re.compile(
+    r"\b(lab|labs|laboratory|result|results|test|tests|vital|vitals|trend|trends|reading|readings|level|levels|heart\s+rate|blood\s+pressure|pulse|bmi|a1c|creatinine|glucose|potassium|calcium|cholesterol)\b",
+    re.IGNORECASE,
+)
+
+_LAB_SEARCH_STOPWORDS = frozenset({
+    "about", "these", "those", "their", "there", "please", "explain", "review",
+    "result", "results", "normal", "abnormal", "high", "low", "trend", "trends",
+    "recent", "latest", "could", "would", "should", "doctor", "check", "what",
+    "does", "mean", "this", "that", "with", "from", "have", "been", "your",
+})
 
 EHR_RETRIEVAL_K = 5  # max rows per category; overridden by settings
 
@@ -110,6 +134,7 @@ def retrieve_ehr(
     k: int = EHR_RETRIEVAL_K,
     secondary_intent: str | None = None,
     is_dual_intent: bool = False,
+    query_text: str = "",
 ) -> list[EHRChunk]:
     """
     Main entry point for B3.1 EHR retrieval.
@@ -156,8 +181,9 @@ def retrieve_ehr(
     all_loinc = list(dict.fromkeys(expanded_loinc))  # dedupe, preserve order
 
     # ── Lab Results ─────────────────────────────────────────────────────────
-    if any(it in ("lab_result_query", "medication_query", "symptom_report") for it in active_intents) and all_loinc:
-        rows = db.execute(
+    lab_rows = []
+    if all_loinc:
+        lab_rows = db.execute(
             text("""
                 SELECT
                     lr.id, lr.stable_eid, lr.code, lr.description,
@@ -176,26 +202,82 @@ def retrieve_ehr(
             {"pid": patient_id, "codes": all_loinc, "k": k},
         ).fetchall()
 
-        for row in rows:
-            is_out = bool(row.is_outlier)
-            display = _format_display_value(
-                row.value, row.numeric_value, row.units,
-                row.ref_min, row.ref_max, bool(row.is_abnormal)
-            )
-            chunks.append(EHRChunk(
-                stable_eid=row.stable_eid or f"ehr:lab:{row.id}",
-                source_type="lab_result",
-                label=row.description or row.code,
-                display_value=display,
-                date_str=str(row.observed_at)[:10] if row.observed_at else "unknown",
-                is_abnormal=bool(row.is_abnormal),
-                is_outlier=is_out,
-                outlier_annotation=(
-                    "[OUTLIER: value may reflect simulation artifact — "
-                    "do not state as plain clinical fact without caveat]"
-                ) if is_out else None,
-                raw=dict(row._mapping),
-            ))
+    # Fallback 1: keyword match against lab_results.description when query mentions
+    # a test/vital not in CONCEPT_DICTIONARY (or classifier picked general_health_info).
+    if not lab_rows and query_text:
+        tokens = [
+            tok for tok in re.findall(r"[a-z0-9]+", query_text.lower())
+            if len(tok) >= 4 and tok not in _LAB_SEARCH_STOPWORDS
+        ]
+        if tokens:
+            like_clauses = " OR ".join(f"LOWER(lr.description) LIKE :kw_{i}" for i in range(len(tokens[:5])))
+            params: dict[str, Any] = {"pid": patient_id, "k": k}
+            for i, tok in enumerate(tokens[:5]):
+                params[f"kw_{i}"] = f"%{tok}%"
+            lab_rows = db.execute(
+                text(f"""
+                    SELECT
+                        lr.id, lr.stable_eid, lr.code, lr.description,
+                        lr.numeric_value, lr.value, lr.units,
+                        lr.observed_at, lr.is_abnormal, lr.is_outlier,
+                        COALESCE(lr.ref_min, rr.ref_min) AS ref_min,
+                        COALESCE(lr.ref_max, rr.ref_max) AS ref_max
+                    FROM lab_results lr
+                    LEFT JOIN reference_ranges rr
+                        ON rr.code = lr.code
+                    WHERE lr.patient_id = :pid
+                      AND ({like_clauses})
+                    ORDER BY lr.observed_at DESC
+                    LIMIT :k
+                """),
+                params,
+            ).fetchall()
+
+    # Fallback 2: when patient asks about labs/results/general health and no specific
+    # LOINC matched, surface most recent clinical labs/vitals (excluding survey rows).
+    if not lab_rows and (
+        any(it in ("lab_result_query", "general_health_info", "symptom_report") for it in active_intents)
+        or bool(_LAB_QUERY_HINT_RE.search(query_text or ""))
+    ):
+        lab_rows = db.execute(
+            text("""
+                SELECT
+                    lr.id, lr.stable_eid, lr.code, lr.description,
+                    lr.numeric_value, lr.value, lr.units,
+                    lr.observed_at, lr.is_abnormal, lr.is_outlier,
+                    COALESCE(lr.ref_min, rr.ref_min) AS ref_min,
+                    COALESCE(lr.ref_max, rr.ref_max) AS ref_max
+                FROM lab_results lr
+                LEFT JOIN reference_ranges rr
+                    ON rr.code = lr.code
+                WHERE lr.patient_id = :pid
+                  AND lr.code <> ALL(:survey_codes)
+                ORDER BY lr.observed_at DESC
+                LIMIT :k
+            """),
+            {"pid": patient_id, "survey_codes": list(_NON_CLINICAL_SURVEY_CODES), "k": k},
+        ).fetchall()
+
+    for row in lab_rows:
+        is_out = bool(row.is_outlier)
+        display = _format_display_value(
+            row.value, row.numeric_value, row.units,
+            row.ref_min, row.ref_max, bool(row.is_abnormal)
+        )
+        chunks.append(EHRChunk(
+            stable_eid=row.stable_eid or f"ehr:lab:{row.id}",
+            source_type="lab_result",
+            label=row.description or row.code,
+            display_value=display,
+            date_str=str(row.observed_at)[:10] if row.observed_at else "unknown",
+            is_abnormal=bool(row.is_abnormal),
+            is_outlier=is_out,
+            outlier_annotation=(
+                "[OUTLIER: value may reflect simulation artifact — "
+                "do not state as plain clinical fact without caveat]"
+            ) if is_out else None,
+            raw=dict(row._mapping),
+        ))
 
     # ── Active Conditions ────────────────────────────────────────────────────
     if any(it in ("symptom_report", "general_health_info", "followup_appointment") for it in active_intents):
@@ -233,12 +315,17 @@ def retrieve_ehr(
                 WHERE patient_id = :pid
                   AND stop_date IS NULL
                 ORDER BY start_date DESC
-                LIMIT :k
+                LIMIT :k_raw
             """),
-            {"pid": patient_id, "k": k},
+            {"pid": patient_id, "k_raw": max(k * 5, 25)},
         ).fetchall()
 
+        seen_meds: set[str] = set()
         for row in rows:
+            med_key = (row.description or row.code or "").strip().lower()
+            if med_key in seen_meds:
+                continue
+            seen_meds.add(med_key)
             chunks.append(EHRChunk(
                 stable_eid=row.stable_eid or f"ehr:prescription:{row.id}",
                 source_type="prescription",
@@ -250,6 +337,8 @@ def retrieve_ehr(
                 outlier_annotation=None,
                 raw=dict(row._mapping),
             ))
+            if len(seen_meds) >= k:
+                break
 
     # ── Recent Encounters ────────────────────────────────────────────────────
     if any(it == "followup_appointment" for it in active_intents):

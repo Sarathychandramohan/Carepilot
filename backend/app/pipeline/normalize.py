@@ -31,6 +31,18 @@ CONCEPT_DICTIONARY: list[dict[str, Any]] = [
     {"pattern": r"\b(potassium|serum\s+potassium|k\+?)\b", "concept_id": "LOINC:2823-3", "label": "Potassium", "domain": "lab"},
     {"pattern": r"\b(sodium|na\+?)\b", "concept_id": "LOINC:2947-0", "label": "Sodium", "domain": "lab"},
     {"pattern": r"\b(glucose|blood\s+sugar|fasting\s+sugar)\b", "concept_id": "LOINC:2345-7", "label": "Glucose", "domain": "lab"},
+    {"pattern": r"\b(heart\s+rate|pulse|bpm|resting\s+heart\s+rate)\b", "concept_id": "LOINC:8867-4", "label": "Heart rate", "domain": "lab"},
+    {"pattern": r"\b(systolic\s+blood\s+pressure|blood\s+pressure|bp)\b", "concept_id": "LOINC:8480-6", "label": "Systolic Blood Pressure", "domain": "lab"},
+    {"pattern": r"\b(diastolic\s+blood\s+pressure|blood\s+pressure|bp)\b", "concept_id": "LOINC:8462-4", "label": "Diastolic Blood Pressure", "domain": "lab"},
+    {"pattern": r"\b(respiratory\s+rate|breathing\s+rate)\b", "concept_id": "LOINC:9279-1", "label": "Respiratory rate", "domain": "lab"},
+    {"pattern": r"\b(bmi|body\s+mass\s+index)\b", "concept_id": "LOINC:39156-5", "label": "Body mass index (BMI)", "domain": "lab"},
+    {"pattern": r"\b(body\s+weight|weight)\b", "concept_id": "LOINC:29463-7", "label": "Body Weight", "domain": "lab"},
+    {"pattern": r"\b(body\s+height|height)\b", "concept_id": "LOINC:8302-2", "label": "Body Height", "domain": "lab"},
+    {"pattern": r"\b(pain\s+severity|pain\s+score|pain\s+rating)\b", "concept_id": "LOINC:72514-3", "label": "Pain severity", "domain": "lab"},
+    {"pattern": r"\b(calcium|serum\s+calcium)\b", "concept_id": "LOINC:49765-1", "label": "Calcium", "domain": "lab"},
+    {"pattern": r"\b(urea\s+nitrogen|bun)\b", "concept_id": "LOINC:6299-2", "label": "Urea nitrogen", "domain": "lab"},
+    {"pattern": r"\b(carbon\s+dioxide|co2|bicarbonate)\b", "concept_id": "LOINC:20565-8", "label": "Carbon dioxide", "domain": "lab"},
+    {"pattern": r"\b(chloride)\b", "concept_id": "LOINC:2069-3", "label": "Chloride", "domain": "lab"},
 
     # Conditions (SNOMED)
     {"pattern": r"\b(chronic\s+kidney\s+disease|ckd|kidney\s+disease|renal\s+disease)\b", "concept_id": "SNOMED:709044004", "label": "Chronic Kidney Disease", "domain": "condition"},
