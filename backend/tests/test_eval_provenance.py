@@ -44,3 +44,48 @@ def test_report_excludes_dry_run_and_invalid_runs():
 
     incomplete = dict(base, finished_at=None)
     assert not _is_reportable_eval_run(SimpleNamespace(**incomplete))
+
+
+def test_eval_report_queries_eval_runs_on_ehr_session_and_consultations_on_app_session(monkeypatch):
+    """BUG-02 regression guard: EvalRun lives in carepilot_v3 (EhrSessionLocal), Consultation in carepilot_consultations (SessionLocal)."""
+    from unittest.mock import MagicMock
+    from backend.eval import report as report_mod
+
+    ehr_queries = []
+    app_queries = []
+
+    class _MockSession:
+        def __init__(self, log_list, items):
+            self._log = log_list
+            self._items = items
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def query(self, model):
+            self._log.append(model)
+            q = MagicMock()
+            q.all.return_value = self._items
+            q.filter.return_value = q
+            return q
+
+    sample_run = SimpleNamespace(
+        id=7,
+        run_name="full_gold_test_42",
+        status="completed",
+        finished_at="2026-10-17T01:00:00",
+        config='{"ablation_arm":"full","dry_run":false}',
+    )
+
+    monkeypatch.setattr(report_mod, "EhrSessionLocal", lambda: _MockSession(ehr_queries, [sample_run]))
+    monkeypatch.setattr(report_mod, "SessionLocal", lambda: _MockSession(app_queries, []))
+
+    res = report_mod.compute_table_t8()
+    assert res["status"] == "NOT COMPUTED"
+    assert report_mod.EvalRun in ehr_queries
+    assert report_mod.Consultation in app_queries
+    assert report_mod.EvalRun not in app_queries
+    assert report_mod.Consultation not in ehr_queries

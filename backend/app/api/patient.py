@@ -19,6 +19,7 @@ import re
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.db.models_v3 import (
@@ -454,6 +455,29 @@ async def list_patients(
 
     rows = query.order_by(Patient.last_name.asc()).offset(offset).limit(limit).all()
 
+    patient_ids = [p.id for p in rows]
+    cond_counts: dict[str, int] = {}
+    med_counts: dict[str, int] = {}
+    if patient_ids:
+        cond_counts = {
+            pid: int(cnt)
+            for pid, cnt in (
+                ehr_db.query(Condition.patient_id, func.count(Condition.id))
+                .filter(Condition.patient_id.in_(patient_ids))
+                .group_by(Condition.patient_id)
+                .all()
+            )
+        }
+        med_counts = {
+            pid: int(cnt)
+            for pid, cnt in (
+                ehr_db.query(Prescription.patient_id, func.count(Prescription.id))
+                .filter(Prescription.patient_id.in_(patient_ids))
+                .group_by(Prescription.patient_id)
+                .all()
+            )
+        }
+
     today = date.today()
     results = []
     for p in rows:
@@ -470,7 +494,7 @@ async def list_patients(
             "dateOfBirth": str(p.birth_date) if p.birth_date else None,
             "city": p.city or None,
             "state": p.state or None,
-            "conditionsCount": len(p.conditions) if p.conditions else 0,
-            "medicationsCount": len(p.prescriptions) if p.prescriptions else 0,
+            "conditionsCount": cond_counts.get(p.id, 0),
+            "medicationsCount": med_counts.get(p.id, 0),
         })
     return results

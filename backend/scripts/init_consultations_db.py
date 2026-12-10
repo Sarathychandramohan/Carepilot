@@ -29,151 +29,6 @@ from backend.app.core.settings import settings
 from backend.app.db.session import ehr_engine, engine
 
 
-DDL_STATEMENTS = [
-    """
-    CREATE TABLE IF NOT EXISTS users (
-        id            INTEGER PRIMARY KEY,
-        username      VARCHAR(255) NOT NULL UNIQUE,
-        email         VARCHAR(255) NOT NULL UNIQUE,
-        full_name     VARCHAR(255),
-        role          VARCHAR(50),
-        created_at    TIMESTAMP DEFAULT (now() AT TIME ZONE 'UTC'),
-        password_hash VARCHAR(255),
-        oidc_subject  VARCHAR(255) UNIQUE,
-        patient_id    VARCHAR(36),
-        is_active     BOOLEAN NOT NULL DEFAULT TRUE,
-        token_version INTEGER NOT NULL DEFAULT 1
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS consultations (
-        id                        VARCHAR(36) PRIMARY KEY,
-        patient_id                VARCHAR(36) NOT NULL,
-        query_text                TEXT NOT NULL,
-        query_received_at         TIMESTAMP DEFAULT (now() AT TIME ZONE 'UTC'),
-        redflag_hit_type          VARCHAR(20),
-        redflag_category          VARCHAR(100),
-        redflag_soft_hits         JSON,
-        normalized_query          TEXT,
-        normalization_trace       JSON,
-        intent                    VARCHAR(50),
-        intent_prob               DOUBLE PRECISION,
-        intent_probs_json         JSON,
-        urgency                   VARCHAR(10),
-        urgency_score             DOUBLE PRECISION,
-        urgency_probs_json        JSON,
-        urgency_final             VARCHAR(10),
-        urgency_agreement         VARCHAR(20),
-        ehr_chunks_json           JSON,
-        kb_chunks_json            JSON,
-        retrieval_config          VARCHAR(30),
-        ablation_arm              VARCHAR(30),
-        retrieval_trace_json      JSON,
-        patient_ehr_mismatch_flag BOOLEAN DEFAULT FALSE,
-        missing_context_flag      BOOLEAN DEFAULT FALSE,
-        outlier_chunk_count       INTEGER DEFAULT 0,
-        ai_draft_json             JSON,
-        llm_model                 VARCHAR(100),
-        prompt_version            VARCHAR(20),
-        generation_latency_ms     INTEGER,
-        llm_urgency_self_reported VARCHAR(10),
-        edit_memory_used          BOOLEAN DEFAULT FALSE,
-        edit_memory_json          JSON,
-        faithfulness_score        DOUBLE PRECISION,
-        faithfulness_details      JSON,
-        citation_validity_score   DOUBLE PRECISION,
-        citation_entailment_score DOUBLE PRECISION,
-        validation_status         VARCHAR(40),
-        has_outlier_only_sentence BOOLEAN DEFAULT FALSE,
-        thread_status             VARCHAR(30) DEFAULT 'awaiting_doctor',
-        is_high_priority          BOOLEAN DEFAULT FALSE,
-        is_red_flag_override      BOOLEAN DEFAULT FALSE,
-        is_eval                   BOOLEAN NOT NULL DEFAULT FALSE,
-        doctor_action             VARCHAR(20),
-        reject_reason             VARCHAR(50),
-        final_response            TEXT,
-        messages_json             JSON,
-        edit_distance_chars       INTEGER,
-        edit_distance_words       INTEGER,
-        consultation_edit_weight  DOUBLE PRECISION,
-        edit_categories_json      JSON,
-        doctor_review_seconds     INTEGER,
-        doctor_reviewed_at        TIMESTAMP,
-        edr_char                  DOUBLE PRECISION,
-        edr_word                  DOUBLE PRECISION,
-        patient_notified_at       TIMESTAMP,
-        delivered_at              TIMESTAMP,
-        approval_version          INTEGER NOT NULL DEFAULT 1,
-        approved_content_hash     VARCHAR(64),
-        claim_support_json        JSON,
-        claim_support_score       DOUBLE PRECISION,
-        created_at                TIMESTAMP DEFAULT (now() AT TIME ZONE 'UTC'),
-        updated_at                TIMESTAMP DEFAULT (now() AT TIME ZONE 'UTC'),
-        eval_run_id               INTEGER,
-        skip_reason               VARCHAR(50),
-        eval_query_id             VARCHAR(64)
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_consult_patient_id ON consultations(patient_id)",
-    "CREATE INDEX IF NOT EXISTS idx_consult_thread_eval ON consultations(thread_status, is_eval)",
-    """
-    CREATE TABLE IF NOT EXISTS consultation_replies (
-        id              VARCHAR(36) PRIMARY KEY,
-        consultation_id VARCHAR(36) NOT NULL REFERENCES consultations(id) ON DELETE CASCADE,
-        patient_id      VARCHAR(36) NOT NULL,
-        sender_user_id  INTEGER NOT NULL REFERENCES users(id),
-        sender_role     VARCHAR(20) NOT NULL,
-        content         TEXT NOT NULL,
-        created_at      TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'),
-        CONSTRAINT ck_consultation_replies_role CHECK (sender_role IN ('patient', 'doctor'))
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_consultation_replies_consult_created ON consultation_replies(consultation_id, created_at)",
-    """
-    CREATE TABLE IF NOT EXISTS appointments (
-        id                         VARCHAR(36) PRIMARY KEY,
-        patient_id                 VARCHAR(36) NOT NULL,
-        doctor_user_id             INTEGER NOT NULL REFERENCES users(id),
-        consultation_id            VARCHAR(36) NOT NULL REFERENCES consultations(id),
-        proposed_start_at          TIMESTAMPTZ,
-        ai_suggested_start_at      TIMESTAMPTZ,
-        patient_suggested_start_at TIMESTAMPTZ,
-        follow_up_window           VARCHAR(100),
-        status                     VARCHAR(30) NOT NULL DEFAULT 'recommended',
-        recommendation_note        TEXT,
-        patient_response_note      TEXT,
-        recommended_at             TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'),
-        patient_responded_at       TIMESTAMP,
-        created_at                 TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'),
-        updated_at                 TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'),
-        CONSTRAINT uq_appointments_consultation_id UNIQUE (consultation_id),
-        CONSTRAINT ck_appointments_status CHECK (status IN ('recommended', 'patient_confirmed', 'patient_declined', 'cancelled')),
-        CONSTRAINT ck_appointments_time_or_window CHECK (proposed_start_at IS NOT NULL OR NULLIF(BTRIM(follow_up_window), '') IS NOT NULL),
-        CONSTRAINT ck_appointments_patient_response_time CHECK (
-            (status IN ('patient_confirmed', 'patient_declined') AND patient_responded_at IS NOT NULL)
-            OR (status NOT IN ('patient_confirmed', 'patient_declined'))
-        )
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_appointments_patient_status ON appointments(patient_id, status, updated_at DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_appointments_doctor_status ON appointments(doctor_user_id, status, updated_at DESC)",
-    """
-    CREATE TABLE IF NOT EXISTS patient_documents (
-        id                  VARCHAR(36) PRIMARY KEY,
-        patient_id          VARCHAR(36) NOT NULL,
-        uploaded_by_user_id INTEGER NOT NULL REFERENCES users(id),
-        filename            VARCHAR(255) NOT NULL,
-        content_type        VARCHAR(120) NOT NULL,
-        category            VARCHAR(50) NOT NULL DEFAULT 'other',
-        size_bytes          INTEGER NOT NULL,
-        storage_path        TEXT NOT NULL,
-        created_at          TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'UTC')
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_patient_documents_patient_created ON patient_documents(patient_id, created_at DESC)",
-]
-
-
 def _ensure_database_exists() -> str:
     import os
     url = make_url(settings.consult_db_url)
@@ -225,6 +80,19 @@ def _sync_initial_portal_rows() -> None:
                 params,
             )
             copied_users += 1
+
+        # Advance Postgres users_id_seq past explicit id inserts so later auto-increment
+        # inserts (e.g. Auth0 JIT user provisioning) do not collide on primary key.
+        if engine.dialect.name == "postgresql":
+            app_conn.execute(
+                text(
+                    "SELECT setval("
+                    "pg_get_serial_sequence('users', 'id'), "
+                    "COALESCE((SELECT MAX(id) FROM users), 1), "
+                    "EXISTS(SELECT 1 FROM users)"
+                    ")"
+                )
+            )
 
         # 2. Non-eval portal consultations only (never copy historical eval_runs rows)
         consult_cols = [

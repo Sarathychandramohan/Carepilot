@@ -98,13 +98,9 @@ class AppointmentRecommendationRequest(BaseModel):
 
 
 class PatientResponseRequest(BaseModel):
-    """Patient response to a recommendation ('confirm', 'decline', or 'suggest')."""
+    """Patient response to a recommendation ('confirm' or 'decline')."""
 
-    response: str = Field(..., description="'confirm' | 'decline' | 'suggest'")
-    suggested_start_at: Optional[datetime.datetime] = Field(
-        None,
-        description="Alternative date/time proposed by the patient when response='suggest'.",
-    )
+    response: str = Field(..., description="'confirm' | 'decline'")
     response_note: Optional[str] = Field(
         None, description="Optional patient response note."
     )
@@ -479,7 +475,7 @@ def suggest_appointment_slot(
     local_tz = datetime.datetime.now().astimezone().tzinfo or datetime.timezone.utc
     now_local = now_utc.astimezone(local_tz)
 
-    if urgency == "priority":
+    if urgency in ("soon", "priority"):
         lead_business_days = 2
         default_window = "within 2-3 business days"
     else:
@@ -533,7 +529,10 @@ def suggest_appointment_slot(
     )
     ai_timeframe = None
     if isinstance(consultation.ai_draft_json, dict):
-        ai_timeframe = consultation.ai_draft_json.get("follow_up_timeframe")
+        ai_timeframe = (
+            consultation.ai_draft_json.get("recommended_followup")
+            or consultation.ai_draft_json.get("follow_up_timeframe")
+        )
 
     rationale = (
         f"Next conflict-free weekday slot based on {urgency} priority "

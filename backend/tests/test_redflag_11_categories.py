@@ -400,6 +400,10 @@ class TestAcuteAbdomenGIBleed:
         r = evaluate_red_flags("I have mild stomach discomfort and gas after a heavy meal.")
         assert_none(r, "mild stomach discomfort — no trigger expected")
 
+    def test_mild_reflux_does_not_trigger(self):
+        r = evaluate_red_flags("I have an upset stomach with mild reflux after dinner.")
+        assert_none(r, "mild reflux — no trigger expected")
+
 
 # ===========================================================================
 # 10. sudden_severe_headache  [NEW]

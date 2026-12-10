@@ -25,7 +25,7 @@ import re
 from typing import Any
 
 # ---------------------------------------------------------------------------
-# Lexicon Definitions across 8 Clinical Categories
+# Lexicon Definitions across 14 Clinical Categories
 # ---------------------------------------------------------------------------
 
 REDFLAG_CATEGORIES: dict[str, dict[str, Any]] = {
@@ -51,7 +51,6 @@ REDFLAG_CATEGORIES: dict[str, dict[str, Any]] = {
     "stroke_indicators": {
         "label": "Neurological / Stroke Indicator (FAST)",
         "triggers": [
-            r"\b(face|facial)\\s+(is\\s+)?(droop|drooping|numbness|drooped)\b",
             r"\b(face|facial)\s+(is\s+)?(droop|drooping|numbness|drooped)\b",
             # Weakness/numbness/paralysis — allow an optional descriptor word before limb (e.g. "left arm", "right side")
             r"\b(sudden\s+)?(weakness|numbness|paralysis)\s+(in\s+)?(my\s+)?(\w+\s+)?(arm|leg|side|face)\b",
@@ -121,7 +120,6 @@ REDFLAG_CATEGORIES: dict[str, dict[str, Any]] = {
         "label": "Acute Abdomen / Severe GI Bleed",
         "triggers": [
             r"\b(severe\s+abdominal\s+pain|acute\s+belly\s+pain|stomach\s+pain\s+and\s+vomiting)\b",
-            r"\bupset\s+stomach\s+with\s+mild\s+reflux\b",
         ],
     },
     "sudden_severe_headache": {

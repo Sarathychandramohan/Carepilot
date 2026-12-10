@@ -126,6 +126,19 @@ def _get_embedder():
         if not model_path.is_absolute() or not model_path.is_dir():
             raise RuntimeError("Configured local embedding model snapshot is unavailable")
 
+        # In production environments, fail closed via cryptographic manifest SHA-256 verification
+        # even if retrieve_kb._get_embedder() initializes ahead of classify.get_embedder().
+        if getattr(settings, "is_production", False):
+            from backend.app.core.offline_artifacts import verify_model_snapshot
+
+            model_path = verify_model_snapshot(
+                "embedding",
+                configured_path=configured_path,
+                configured_identity=settings.embedding_model,
+                configured_revision=settings.embedding_model_revision,
+                configured_dimension=settings.embedding_dimension,
+            )
+
         # Reuse the verified classifier embedder singleton when pointing to the
         # exact same local snapshot directory so we don't load BGE twice in RAM.
         try:
@@ -479,23 +492,28 @@ def retrieve_kb(
     fused = _min_max_convex_fuse(dense_scores, sparse_scores, alpha=alpha)
 
     # ── Build candidate pool (top-15 hybrid + guideline supplements) ─────────
+    top_fused = fused[:candidate_pool_k]
+    missing_ids = [raw_id for raw_id, _, _, _ in top_fused if raw_id not in meta_by_id]
+    if missing_ids:
+        try:
+            fetched = collection.get(ids=missing_ids, include=["documents", "metadatas"])
+            for fid, fdoc, fmeta in zip(
+                fetched.get("ids") or [],
+                fetched.get("documents") or [],
+                fetched.get("metadatas") or [],
+            ):
+                meta_by_id[fid] = fmeta or {}
+                doc_by_id[fid] = fdoc or ""
+        except Exception:
+            pass
+
     candidates: list[KBChunk] = []
     seen_chunk_ids: set[str] = set()
-    for raw_chunk_id, hybrid_score, dn, sn in fused[:candidate_pool_k]:
-        if raw_chunk_id in meta_by_id:
-            meta = meta_by_id[raw_chunk_id]
-            text = doc_by_id.get(raw_chunk_id, "")
-        else:
-            try:
-                fetched = collection.get(ids=[raw_chunk_id], include=["documents", "metadatas"])
-                if not fetched["ids"]:
-                    continue
-                meta = fetched["metadatas"][0]
-                text = fetched["documents"][0]
-                meta_by_id[raw_chunk_id] = meta
-                doc_by_id[raw_chunk_id] = text
-            except Exception:
-                continue
+    for raw_chunk_id, hybrid_score, dn, sn in top_fused:
+        if raw_chunk_id not in meta_by_id:
+            continue
+        meta = meta_by_id[raw_chunk_id]
+        text = doc_by_id.get(raw_chunk_id, "")
 
         doc_id = meta.get("doc_id", "")
         if not doc_id:

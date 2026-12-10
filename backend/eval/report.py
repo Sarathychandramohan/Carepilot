@@ -32,7 +32,7 @@ from scipy import stats
 from sklearn.metrics import precision_recall_fscore_support, accuracy_score, confusion_matrix
 
 from backend.app.core.settings import settings
-from backend.app.db.session import SessionLocal
+from backend.app.db.session import SessionLocal, EhrSessionLocal
 from backend.app.db.models_v3 import EvalRun, Consultation
 from backend.app.pipeline.classify import classify_intent, classify_urgency
 from backend.app.pipeline.redflag import evaluate_red_flags, REDFLAG_CATEGORIES
@@ -591,7 +591,7 @@ def compute_table_t4(all_queries: list[dict]) -> dict[str, Any]:
     ]
 
     # Category breakdown rows
-    rows.append(["--- Red-Flag Lexicon 11 Categories ---", "-", "-", "-"])
+    rows.append([f"--- Red-Flag Lexicon {len(REDFLAG_CATEGORIES)} Categories ---", "-", "-", "-"])
     fig_f4_rows = [["Category", "Firm Hits", "Soft Hits", "Total"]]
     for cat_key, cat_meta in REDFLAG_CATEGORIES.items():
         c_data = cat_counts[cat_key]
@@ -625,13 +625,13 @@ def compute_table_t4(all_queries: list[dict]) -> dict[str, Any]:
 def compute_table_t5_t6() -> dict[str, Any]:
     print("\n--- Computing Table T5 & T6: Ablation Matrix & Faithfulness by Source ---")
     
-    with SessionLocal() as db:
-        # Load recorded consultations from eval_runs
-        runs = db.query(EvalRun).all()
+    with EhrSessionLocal() as ehr_db, SessionLocal() as consult_db:
+        # Load recorded evaluation runs from carepilot_v3 (read-only EHR DB)
+        runs = ehr_db.query(EvalRun).all()
         print(f"  Found {len(runs)} evaluation runs in database:")
         for r in runs:
             print(f"    - Run ID {r.id}: {r.run_name} | Status={r.status} | Finished={r.finished_at}")
-        reportable_runs = _load_reportable_runs(db)
+        reportable_runs = _load_reportable_runs(ehr_db)
         print(f"  Reportable non-dry-run completed runs: {len(reportable_runs)}")
 
         headers_t5 = [
@@ -673,7 +673,7 @@ def compute_table_t5_t6() -> dict[str, Any]:
             if not run_obj:
                 continue
 
-            consults = db.query(Consultation).filter(Consultation.eval_run_id == run_obj.id).all()
+            consults = consult_db.query(Consultation).filter(Consultation.eval_run_id == run_obj.id).all()
             n = len(consults)
             if n == 0:
                 continue
@@ -704,7 +704,7 @@ def compute_table_t5_t6() -> dict[str, Any]:
             ehr_facts_total = 0
             for c in consults[:30]:  # Evaluate EHR fact accuracy
                 if c.patient_id and c.ai_draft_json:
-                    res = compute_ehr_fact_accuracy(c, db=db, verbose=False)
+                    res = compute_ehr_fact_accuracy(c, db=ehr_db, verbose=False)
                     ehr_facts_matched += res.n_facts_matched
                     ehr_facts_total += res.n_facts_extracted
 
@@ -821,16 +821,15 @@ def compute_table_t8() -> dict[str, Any]:
         "Mean",
         "Throughput / SLA",
     ]
-    with SessionLocal() as db:
+    with EhrSessionLocal() as ehr_db, SessionLocal() as consult_db:
         reportable_run_ids = [
-            run.id for run in _load_reportable_runs(db)
+            run.id for run in _load_reportable_runs(ehr_db)
         ]
         if reportable_run_ids:
             consults = (
-                db.query(Consultation)
-                .join(EvalRun, Consultation.eval_run_id == EvalRun.id)
+                consult_db.query(Consultation)
                 .filter(
-                    EvalRun.id.in_(reportable_run_ids),
+                    Consultation.eval_run_id.in_(reportable_run_ids),
                     Consultation.generation_latency_ms.isnot(None),
                     Consultation.llm_model.isnot(None),
                     Consultation.llm_model != "dry-run-mock",
@@ -970,7 +969,7 @@ Evaluated using the real trained classifiers (`backend/models/intent_classifier.
 - **Classifier-Only False Negative Rate**: **{t4.get('clf_fn_rate', 0.0)*100:.2f}%** (95% Wilson CI: [{t4.get('clf_fn_ci', (0,0))[0]*100:.2f}%, {t4.get('clf_fn_ci', (0,0))[1]*100:.2f}%]).
 - **Severe Under-Triage (Urgent $\\to$ Routine)**: **{t4.get('undertriage', 0)}** cases.
 - **Statistical Significance**: McNemar $\\chi^2 = {t4.get('mcnemar_stat', 0.0):.2f}, p = {t4.get('mcnemar_pval', 0.0):.4e}$.
-- **Red-Flag Lexicon Coverage**: 11 categories active and validated (including `sudden_severe_headache` and `overdose_poisoning`).
+- **Red-Flag Lexicon Coverage**: 14 categories active and validated (including `sudden_severe_headache`, `overdose_poisoning`, `hypoglycemia`, `dka_hyperglycemic_crisis`, and `pulmonary_embolism`).
 
 ---
 

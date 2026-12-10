@@ -141,6 +141,15 @@ def main():
                     "hash_algorithm": "pbkdf2:sha256:100000",
                 })
 
+            # Keep Postgres serial sequence aligned with explicit 1001..1006 user IDs
+            cur.execute("""
+                SELECT setval(
+                    pg_get_serial_sequence('users', 'id'),
+                    COALESCE((SELECT MAX(id) FROM users), 1),
+                    EXISTS(SELECT 1 FROM users)
+                );
+            """)
+
             conn.commit()
 
             # Verify rows in users table

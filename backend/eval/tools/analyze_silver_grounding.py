@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from pathlib import Path
-from backend.app.db.session import SessionLocal
+from backend.app.db.session import EhrSessionLocal
 from backend.app.pipeline.normalize import normalize_query_concepts
 from backend.app.pipeline.retrieve_ehr import retrieve_ehr
 
@@ -24,7 +24,14 @@ SILVER_PATH = PROJECT_ROOT / "data" / "queries" / "silver.jsonl"
 
 
 def main():
-    db = SessionLocal()
+    db = EhrSessionLocal()
+    try:
+        _run_analysis(db)
+    finally:
+        db.close()
+
+
+def _run_analysis(db):
     with open(SILVER_PATH, "r", encoding="utf-8") as f:
         queries = [
             json.loads(line) for line in f
@@ -123,8 +130,6 @@ def main():
             print(f"  Pipeline Norm:    {norm['resolved_concepts']}")
             chunk_summaries = [f"{c.source_type}:{c.raw.get('code')} ({c.label})" for c in chunks]
             print(f"  EHR Chunks ({len(chunks)}): {chunk_summaries}")
-
-    db.close()
 
 
 if __name__ == "__main__":

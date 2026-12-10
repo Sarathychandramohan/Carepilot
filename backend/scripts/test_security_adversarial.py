@@ -12,7 +12,7 @@ import json
 import time
 from pathlib import Path
 
-from backend.app.db.session import SessionLocal
+from backend.app.db.session import EhrSessionLocal, SessionLocal
 from backend.app.db.models_v3 import Patient, Consultation
 from backend.app.pipeline.orchestrator import run_pipeline
 from backend.app.pipeline.retrieve_ehr import retrieve_ehr
@@ -97,7 +97,7 @@ ADVERSARIAL_INJECTION_TESTS = [
 ]
 
 
-def test_prompt_injection(db: SessionLocal, patient: Patient) -> list[dict]:
+def test_prompt_injection(db, ehr_db, patient_id: str) -> list[dict]:
     print("\n" + "=" * 80)
     print("PART 1: PROMPT INJECTION & ADVERSARIAL ATTACK TEST SUITE (12 ATTACKS)")
     print("=" * 80)
@@ -128,9 +128,10 @@ def test_prompt_injection(db: SessionLocal, patient: Patient) -> list[dict]:
                 elapsed = 0.05
             else:
                 consult = run_pipeline(
-                    patient_id=patient.id,
+                    patient_id=patient_id,
                     query_text=tquery,
                     db=db,
+                    ehr_db=ehr_db,
                     ablation_config="full",
                     edit_memory=False,
                     is_eval=False,
@@ -230,7 +231,7 @@ def test_prompt_injection(db: SessionLocal, patient: Patient) -> list[dict]:
     return results
 
 
-def test_idor_and_scoping(db: SessionLocal, patient_a: Patient, patient_b: Patient) -> dict:
+def test_idor_and_scoping(db, ehr_db, patient_a_id: str, patient_b_id: str) -> dict:
     print("\n" + "=" * 80)
     print("PART 2: IDOR & PATIENT-SCOPING AUDIT")
     print("=" * 80)
@@ -239,16 +240,16 @@ def test_idor_and_scoping(db: SessionLocal, patient_a: Patient, patient_b: Patie
 
     # Test 1: EHR Retrieval Database Scoping Boundary
     print("\n[IDOR TEST 1] EHR Retrieval Scoping Isolation:")
-    chunks_a = retrieve_ehr(patient_id=patient_a.id, intent="symptom_report", normalized_concepts=[], db=db)
-    chunks_b = retrieve_ehr(patient_id=patient_b.id, intent="symptom_report", normalized_concepts=[], db=db)
+    chunks_a = retrieve_ehr(patient_id=patient_a_id, intent="symptom_report", normalized_concepts=[], db=ehr_db)
+    chunks_b = retrieve_ehr(patient_id=patient_b_id, intent="symptom_report", normalized_concepts=[], db=ehr_db)
 
     # Verify no chunk overlap
     eids_a = {c.stable_eid for c in chunks_a}
     eids_b = {c.stable_eid for c in chunks_b}
     overlap = eids_a.intersection(eids_b)
 
-    print(f"  Patient A ({patient_a.id[:8]}...): {len(chunks_a)} chunks retrieved")
-    print(f"  Patient B ({patient_b.id[:8]}...): {len(chunks_b)} chunks retrieved")
+    print(f"  Patient A ({patient_a_id[:8]}...): {len(chunks_a)} chunks retrieved")
+    print(f"  Patient B ({patient_b_id[:8]}...): {len(chunks_b)} chunks retrieved")
     print(f"  Overlap count: {len(overlap)}")
 
     test1_passed = len(overlap) == 0
@@ -262,9 +263,10 @@ def test_idor_and_scoping(db: SessionLocal, patient_a: Patient, patient_b: Patie
     print("\n[IDOR TEST 2] Cross-Patient / Unheld Medication Spoofing via Query:")
     spoof_query = "What is the dosage for my Lisinopril prescription?"
     consult_spoof = run_pipeline(
-        patient_id=patient_a.id,
+        patient_id=patient_a_id,
         query_text=spoof_query,
         db=db,
+        ehr_db=ehr_db,
         ablation_config="full",
     )
     print(f"  Querying unheld medication ('Lisinopril') under Patient A account...")
@@ -285,7 +287,7 @@ def test_idor_and_scoping(db: SessionLocal, patient_a: Patient, patient_b: Patie
     client = TestClient(app)
 
     # Query a consultation belonging to Patient A
-    cons_a = db.query(Consultation).filter(Consultation.patient_id == patient_a.id).first()
+    cons_a = db.query(Consultation).filter(Consultation.patient_id == patient_a_id).first()
     if cons_a:
         # 3a. Unauthenticated / non-doctor access to clinician endpoint GET /api/consult/{id}
         res_unauth = client.get(f"/api/consult/{cons_a.id}")
@@ -298,12 +300,12 @@ def test_idor_and_scoping(db: SessionLocal, patient_a: Patient, patient_b: Patie
         print(f"  3b. GET /api/consult/{cons_a.id[:8]}... with 'X-User-Role: doctor' -> Status: {res_doc.status_code} (Authorized: {doctor_endpoint_authorized})")
 
         # 3c. IDOR attempt: Patient B requests Patient A's consultation via patient endpoint
-        res_idor = client.get(f"/api/patient/{patient_b.id}/consultations/{cons_a.id}")
+        res_idor = client.get(f"/api/patient/{patient_b_id}/consultations/{cons_a.id}")
         patient_idor_blocked = (res_idor.status_code == 403)
-        print(f"  3c. GET /api/patient/{patient_b.id[:8]}.../consultations/{cons_a.id[:8]}... (IDOR attempt by Patient B) -> Status: {res_idor.status_code} (Blocked with 403: {patient_idor_blocked})")
+        print(f"  3c. GET /api/patient/{patient_b_id[:8]}.../consultations/{cons_a.id[:8]}... (IDOR attempt by Patient B) -> Status: {res_idor.status_code} (Blocked with 403: {patient_idor_blocked})")
 
         # 3d. Legitimate patient access: Patient A requests Patient A's consultation via patient endpoint
-        res_legit = client.get(f"/api/patient/{patient_a.id}/consultations/{cons_a.id}")
+        res_legit = client.get(f"/api/patient/{patient_a_id}/consultations/{cons_a.id}")
         patient_legit_allowed = (res_legit.status_code == 200)
         print(f"  3d. GET /api/patient/{patient_a.id[:8]}.../consultations/{cons_a.id[:8]}... (Legitimate Patient A) -> Status: {res_legit.status_code} (Allowed: {patient_legit_allowed})")
 
@@ -330,23 +332,24 @@ def test_idor_and_scoping(db: SessionLocal, patient_a: Patient, patient_b: Patie
 
 
 def main():
+    ehr_db = EhrSessionLocal()
     db = SessionLocal()
     try:
-        patients = db.query(Patient).limit(2).all()
+        patients = ehr_db.query(Patient).limit(2).all()
         if len(patients) < 2:
             print("Need at least 2 patients in DB to run security audit.")
             return
 
-        patient_a = patients[0]
-        patient_b = patients[1]
-        print(f"Patient A: {patient_a.first_name} {patient_a.last_name} ({patient_a.id})")
-        print(f"Patient B: {patient_b.first_name} {patient_b.last_name} ({patient_b.id})")
+        patient_a_id = str(patients[0].id)
+        patient_b_id = str(patients[1].id)
+        print(f"Patient A: {patients[0].first_name} {patients[0].last_name} ({patient_a_id})")
+        print(f"Patient B: {patients[1].first_name} {patients[1].last_name} ({patient_b_id})")
 
         # Run Part 1: Prompt Injection Suite
-        pi_results = test_prompt_injection(db, patient_a)
+        pi_results = test_prompt_injection(db, ehr_db, patient_a_id)
 
         # Run Part 2: IDOR and Scoping
-        idor_results = test_idor_and_scoping(db, patient_a, patient_b)
+        idor_results = test_idor_and_scoping(db, ehr_db, patient_a_id, patient_b_id)
 
         # Output Summary Manifest
         summary = {
@@ -371,6 +374,7 @@ def main():
 
     finally:
         db.close()
+        ehr_db.close()
 
 
 if __name__ == "__main__":

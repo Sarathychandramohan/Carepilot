@@ -17,7 +17,11 @@ def main():
     with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
         manifest = json.load(f)
 
-    db = SessionLocal()
+    with SessionLocal() as db:
+        _dump_readings(db, manifest)
+
+
+def _dump_readings(db, manifest: dict) -> None:
     for idx, item in enumerate(manifest["results"], start=1):
         qtext = item["query_text"]
         c = (
@@ -47,7 +51,6 @@ def main():
             cites = sent.get("citations", [])
             print(f"  ({s_idx+1}) [NLI: {nli}] Citations: {cites}")
             print(f"      \"{sent.get('text')}\"")
-    db.close()
 
 if __name__ == "__main__":
     main()

@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from collections import Counter
 
-from backend.app.db.session import SessionLocal
+from backend.app.db.session import EhrSessionLocal, SessionLocal
 from backend.app.db.models_v3 import Patient, Consultation
 from backend.app.pipeline.orchestrator import run_pipeline
 
@@ -26,9 +26,9 @@ SILVER_PATH = PROJECT_ROOT / "data" / "queries" / "silver.jsonl"
 OUT_MANIFEST = PROJECT_ROOT / "data" / "manifests" / "pillar_b_batch_eval_15.json"
 
 
-def select_stratified_queries(db, target_per_intent: int = 3) -> list[dict]:
+def select_stratified_queries(ehr_db, target_per_intent: int = 3) -> list[dict]:
     """Select target_per_intent queries for each of the 5 intents where patient exists in DB."""
-    db_pids = set(r[0] for r in db.query(Patient.id).all())
+    db_pids = set(r[0] for r in ehr_db.query(Patient.id).all())
     
     with open(SILVER_PATH, "r", encoding="utf-8") as f:
         records = [json.loads(line) for line in f]
@@ -69,9 +69,10 @@ def run_batch_evaluation():
     print("CAREPILOT AI — PILLAR B 15-QUERY STRATIFIED BATCH EVALUATION")
     print("=" * 75)
     
+    ehr_db = EhrSessionLocal()
     db = SessionLocal()
     try:
-        queries = select_stratified_queries(db, target_per_intent=3)
+        queries = select_stratified_queries(ehr_db, target_per_intent=3)
         print(f"Selected {len(queries)} queries across 5 intents:")
         for q in queries:
             print(f"  • [{q.get('intent_label')}] ({q.get('split')}) {q.get('query_id')}: {q.get('query_text')[:60]}...")
@@ -94,6 +95,7 @@ def run_batch_evaluation():
                     patient_id=pid,
                     query_text=qtext,
                     db=db,
+                    ehr_db=ehr_db,
                     ablation_config="full",
                     edit_memory=False,
                     is_eval=False,
@@ -182,6 +184,7 @@ def run_batch_evaluation():
 
     finally:
         db.close()
+        ehr_db.close()
 
 
 if __name__ == "__main__":

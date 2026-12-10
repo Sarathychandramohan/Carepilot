@@ -1,6 +1,7 @@
 import datetime
 import hmac
 import json
+import os
 import time
 import urllib.request
 import uuid
@@ -27,7 +28,11 @@ def _iso_utc(dt: object) -> Optional[str]:
 from backend.app.core.settings import settings
 from backend.app.core.job_queue import enqueue_pipeline_job, publish_queue_event
 from backend.app.core.phi_logging import configure_phi_safe_logging
-from backend.app.core.secrets import apply_runtime_secrets, validate_production_security
+from backend.app.core.secrets import (
+    apply_runtime_secrets,
+    validate_production_security,
+    validate_redis_fail_closed,
+)
 from backend.app.core.telemetry import (
     HTTP_REQUEST_DURATION_SECONDS,
     HTTP_REQUESTS_TOTAL,
@@ -63,6 +68,11 @@ configure_phi_safe_logging()
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     apply_runtime_secrets(settings)
+    validate_redis_fail_closed({
+        "APP_ENV": os.environ.get("APP_ENV") or getattr(settings, "app_env", "development"),
+        "REDIS_URL": os.environ.get("REDIS_URL") or getattr(settings, "redis_url", ""),
+        "WEB_CONCURRENCY": os.environ.get("WEB_CONCURRENCY", ""),
+    })
     validate_production_security(settings)
     configure_phi_safe_logging()
     get_tracer()
@@ -101,6 +111,10 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'",
+        )
     forwarded_proto = (request.headers.get("x-forwarded-proto") or "").lower()
     if settings.enforce_https_headers and (
         settings.is_production or request.url.scheme == "https" or forwarded_proto == "https"

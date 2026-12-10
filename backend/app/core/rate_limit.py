@@ -7,6 +7,7 @@ in-memory sliding-window rate limiter with trusted proxy IP extraction.
 from __future__ import annotations
 
 import ipaddress
+import logging
 import threading
 import time
 from collections import defaultdict, deque
@@ -79,6 +80,7 @@ class SlidingWindowLimiter:
 
 
 _GLOBAL_LIMITER = SlidingWindowLimiter()
+logger = logging.getLogger(__name__)
 
 
 def _check_redis_limit(key: str, max_requests: int, window_seconds: int) -> bool:
@@ -116,6 +118,10 @@ def rate_limit(scope: str, max_requests: int, window_seconds: int = 60) -> Calla
         client_host = extract_client_ip(request)
         key = f"{scope}:{client_host}"
         if not _check_redis_limit(key, max_requests=max_requests, window_seconds=window_seconds):
+            logger.warning(
+                "rate_limit using in-memory per-process fallback for scope=%s (REDIS_URL unavailable/unset)",
+                scope,
+            )
             _GLOBAL_LIMITER.check(key, max_requests=max_requests, window_seconds=window_seconds)
 
     return _dependency

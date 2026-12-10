@@ -22,11 +22,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import create_engine, text
 
 from backend.app.core.settings import settings
-from backend.app.db.session import engine, SessionLocal
+from backend.app.db.session import SessionLocal, EhrSessionLocal
 from backend.app.db.models_v3 import EvalRun, Consultation
 from backend.app.pipeline.orchestrator import run_pipeline
 from backend.eval.config import (
@@ -72,7 +72,7 @@ def is_git_dirty() -> bool:
     return bool(res.stdout.strip())
 
 
-def assert_preflight_invariants(db: Session) -> None:
+def assert_preflight_invariants(ehr_db: Session) -> None:
     """Refuse to run if active database or KB configuration doesn't match frozen specs."""
     if settings.db_name != EHR_DATASET_ID:
         raise RuntimeError(
@@ -84,10 +84,17 @@ def assert_preflight_invariants(db: Session) -> None:
             f"Preflight check failed: Active KB snapshot is '{settings.kb_snapshot_id}', expected '{KB_SNAPSHOT_ID}'."
         )
 
-    # Check that patients exist and are loaded
-    alive_count = db.execute(text("SELECT COUNT(*) FROM patients WHERE is_alive = true")).scalar()
+    # Check that Synthea EHR patients exist in carepilot_v3
+    alive_count = ehr_db.execute(text("SELECT COUNT(*) FROM patients WHERE is_alive = true")).scalar()
     if not alive_count or alive_count < 2000:
         raise RuntimeError(f"Preflight check failed: expected >= 2000 alive patients, found {alive_count}.")
+
+
+def _create_eval_runs_session() -> tuple[Any, Session]:
+    """Create a writable session against carepilot_v3 exclusively for offline eval_runs persistence."""
+    eval_engine = create_engine(settings.db_url, pool_pre_ping=True, echo=False)
+    EvalSession = sessionmaker(autocommit=False, autoflush=False, bind=eval_engine)
+    return eval_engine, EvalSession()
 
 
 def execute_eval_run(
@@ -114,11 +121,14 @@ def execute_eval_run(
             "Please commit or stash changes before executing real evaluations."
         )
 
-    with SessionLocal() as db:
-        assert_preflight_invariants(db)
+    eval_engine, eval_db = _create_eval_runs_session()
+    ehr_db = EhrSessionLocal()
+    consult_db = SessionLocal()
+    try:
+        assert_preflight_invariants(ehr_db)
 
         if resume_id:
-            eval_run = db.query(EvalRun).filter(EvalRun.id == resume_id).first()
+            eval_run = eval_db.query(EvalRun).filter(EvalRun.id == resume_id).first()
             if not eval_run:
                 raise ValueError(f"Eval run with id={resume_id} not found.")
 
@@ -129,12 +139,12 @@ def execute_eval_run(
             seed = eval_run.seed or seed
             eval_run_id = eval_run.id
             eval_run.status = "running"
-            db.add(eval_run)
-            db.commit()
+            eval_db.add(eval_run)
+            eval_db.commit()
 
-            # Find already executed query texts for this run to avoid duplicate execution
+            # Find already executed query texts for this run in carepilot_consultations
             existing_query_texts = set(
-                db.execute(
+                consult_db.execute(
                     text("SELECT query_text FROM consultations WHERE eval_run_id = :rid"),
                     {"rid": eval_run_id},
                 ).scalars().all()
@@ -149,7 +159,7 @@ def execute_eval_run(
             if not split or split not in SUPPORTED_SPLITS:
                 raise ValueError(f"Invalid split '{split}'. Supported splits: {SUPPORTED_SPLITS}")
 
-            # 1. Create eval_runs record
+            # 1. Create eval_runs record in carepilot_v3
             eval_run = EvalRun(
                 run_name=f"{config}_{split}_{seed}_{int(time.time())}",
                 pipeline_version="pillar_c_v1",
@@ -169,17 +179,17 @@ def execute_eval_run(
                 thresholds=THRESHOLDS,
                 started_at=started_at,
             )
-            db.add(eval_run)
-            db.commit()
-            db.refresh(eval_run)
+            eval_db.add(eval_run)
+            eval_db.commit()
+            eval_db.refresh(eval_run)
             eval_run_id = eval_run.id
             existing_query_texts = set()
             print(f"[EVAL RUN START] ID={eval_run_id} | Config={config} | Split={split} | DryRun={dry_run}")
 
-        # 2. Load dataset split queries
+        # 2. Load dataset split queries using RO Synthea EHR session for default patient lookup
         queries = load_query_split(
             split,
-            db=db,
+            db=ehr_db,
             subset_n=subset_n,
             subset_strategy=subset_strategy,
             per_family=per_family,
@@ -204,7 +214,7 @@ def execute_eval_run(
         completed_count = len(existing_query_texts)
         failed_count = 0
 
-        # 3. Process remaining queries sequentially
+        # 3. Process remaining queries sequentially across dual DB sessions
         for idx, q in enumerate(queries_to_run, start=len(existing_query_texts) + 1):
             t0 = time.time()
             try:
@@ -227,7 +237,8 @@ def execute_eval_run(
                         consultation = run_pipeline(
                             patient_id=q.patient_id,
                             query_text=q.query_text,
-                            db=db,
+                            db=consult_db,
+                            ehr_db=ehr_db,
                             ablation_config=config,
                             is_eval=True,
                             eval_run_id=eval_run_id,
@@ -238,7 +249,8 @@ def execute_eval_run(
                     consultation = run_pipeline(
                         patient_id=q.patient_id,
                         query_text=q.query_text,
-                        db=db,
+                        db=consult_db,
+                        ehr_db=ehr_db,
                         ablation_config=config,
                         is_eval=True,
                         eval_run_id=eval_run_id,
@@ -246,8 +258,8 @@ def execute_eval_run(
 
                 if consultation:
                     consultation.eval_query_id = q.query_id
-                    db.add(consultation)
-                    db.commit()
+                    consult_db.add(consultation)
+                    consult_db.commit()
 
                 latency_s = time.time() - t0
                 completed_count += 1
@@ -269,14 +281,19 @@ def execute_eval_run(
             "failed": failed_count,
             "duration_seconds": (eval_run.finished_at - (eval_run.started_at or started_at)).total_seconds(),
         }
-        db.add(eval_run)
-        db.commit()
+        eval_db.add(eval_run)
+        eval_db.commit()
         print(
             f"[EVAL RUN FINISH] ID={eval_run_id} | Status={eval_run.status} | "
             f"Completed={completed_count}/{len(queries)} | Duration={eval_run.metrics['duration_seconds']:.1f}s"
         )
 
         return eval_run_id
+    finally:
+        consult_db.close()
+        ehr_db.close()
+        eval_db.close()
+        eval_engine.dispose()
 
 
 def main() -> None:

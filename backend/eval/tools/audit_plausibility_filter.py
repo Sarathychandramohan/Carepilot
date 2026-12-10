@@ -9,7 +9,7 @@ import csv
 from collections import Counter
 from pathlib import Path
 
-from backend.app.db.session import SessionLocal
+from backend.app.db.session import EhrSessionLocal
 from backend.app.db.models_v3 import LabResult, Patient
 from backend.eval.export_context_pack import (
     SHORTLIST_FILE,
@@ -31,7 +31,7 @@ def main():
         print("Shortlist file not found.")
         return
 
-    session = SessionLocal()
+    session = EhrSessionLocal()
     try:
         lab_rows = (
             session.query(LabResult)

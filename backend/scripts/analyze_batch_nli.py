@@ -44,7 +44,11 @@ def main():
     with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
         manifest = json.load(f)
 
-    db = SessionLocal()
+    with SessionLocal() as db:
+        _analyze_records(db, manifest)
+
+
+def _analyze_records(db, manifest: dict) -> None:
     records = []
 
     for idx, item in enumerate(manifest["results"], start=1):
@@ -119,8 +123,6 @@ def main():
             })
 
         records.append(q_info)
-
-    db.close()
 
     # Save detailed JSON
     out_path = PROJECT_ROOT / "data" / "manifests" / "batch_15_sentence_nli_analysis.json"

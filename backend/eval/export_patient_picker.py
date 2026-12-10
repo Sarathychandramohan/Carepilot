@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 from sqlalchemy import text
 
-from backend.app.db.session import SessionLocal
+from backend.app.db.session import EhrSessionLocal
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_DIR = PROJECT_ROOT / "data" / "annotation"
@@ -27,7 +27,7 @@ def export_patient_picker_sheet() -> tuple[float, float, int, int]:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     today = datetime.date.today()
 
-    db = SessionLocal()
+    db = EhrSessionLocal()
     try:
         # 1. Query all alive patients with fact counts
         patient_sql = """

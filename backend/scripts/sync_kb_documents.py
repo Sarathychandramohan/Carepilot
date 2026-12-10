@@ -12,13 +12,14 @@ import json
 import sys
 from pathlib import Path
 
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from backend.app.core.settings import settings
 from backend.app.db.models_v3 import KBDocument, KBSnapshot
-from backend.app.db.session import SessionLocal
 
 MANIFEST_PATH = PROJECT_ROOT / "data" / "manifests" / "kb_snapshot_v5.json"
 
@@ -125,9 +126,14 @@ def sync_kb_documents(db) -> dict[str, int]:
 
 
 if __name__ == "__main__":
-    session = SessionLocal()
+    # kb_snapshots and kb_documents live in carepilot_v3 (settings.db_url), whereas
+    # EhrSessionLocal enforces default_transaction_read_only=on for app traffic.
+    kb_engine = create_engine(settings.db_url, pool_pre_ping=True, echo=False)
+    KbWriteSession = sessionmaker(autocommit=False, autoflush=False, bind=kb_engine)
+    session = KbWriteSession()
     try:
         stats = sync_kb_documents(session)
         print(f"[sync_kb_documents] {stats}")
     finally:
         session.close()
+        kb_engine.dispose()

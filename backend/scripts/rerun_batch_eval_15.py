@@ -25,7 +25,11 @@ def main():
     with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
         manifest = json.load(f)
 
-    db = SessionLocal()
+    with SessionLocal() as db:
+        updated_results = _re_evaluate_manifest(db, manifest)
+
+
+def _re_evaluate_manifest(db, manifest: dict) -> list[dict]:
     updated_results = []
 
     print("================================================================================")
@@ -120,7 +124,7 @@ def main():
         old_status = item.get("validation_status")
         print(f"[{qid}] {item['true_intent']:20s} -> {val_res.validation_status:20s} (was: {old_status:15s}) | Avg NLI: {val_res.avg_nli_entailment:.4f} | Max Contra: {val_res.max_contradiction:.4f}")
 
-    db.close()
+    return updated_results
 
     # Recompute summary statistics
     status_counts = Counter(r.get("validation_status") for r in updated_results)

@@ -14,24 +14,12 @@ from __future__ import annotations
 from typing import Any, Sequence
 import numpy as np
 from scipy import stats
+from backend.app.pipeline.generate import EDIT_WEIGHTS
 from backend.eval.stats import bootstrap_ci
 
 
-# Authoritative 12-category weights from Master Spec Section 9
-SPEC_EDIT_WEIGHTS: dict[str, float] = {
-    "factual_correction": 2.0,
-    "missing_ehr_fact": 2.0,
-    "wrong_ehr_fact": 3.0,
-    "unsupported_medical_claim": 3.0,
-    "citation_error": 1.5,
-    "urgency_correction": 3.0,
-    "missing_caution": 1.5,
-    "tone_change": 1.0,
-    "unnecessary_content": 0.5,
-    "retrieval_error": 1.0,
-    "no_change": 0.0,
-    "other": 1.0,
-}
+# Authoritative 12-category weights shared with pipeline/generate.py & Doctor Review UI
+SPEC_EDIT_WEIGHTS: dict[str, float] = {k: float(v) for k, v in EDIT_WEIGHTS.items()}
 
 
 def compute_weighted_burden(category_counts: dict[str, int | float]) -> float:

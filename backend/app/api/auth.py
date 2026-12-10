@@ -4,16 +4,19 @@ from __future__ import annotations
 import hashlib
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from backend.app.core.auth import (
     CLINICIAN_ROLES,
     Principal,
     REFRESH_TOKEN_TTL_MINUTES,
+    _token_alg,
     create_access_token,
     create_refresh_token,
+    decode_access_token_claims,
     decode_refresh_token_claims,
     get_current_principal,
     hash_password,
@@ -25,6 +28,7 @@ from backend.app.db.models_v3 import User
 from backend.app.db.session import get_db
 
 router = APIRouter(prefix="/api/auth", tags=["Local demo authentication"])
+_optional_bearer = HTTPBearer(auto_error=False)
 
 # Precomputed hash for the unknown-identifier path so the response time of a
 # failed login does not depend on whether the account exists (enumeration
@@ -159,6 +163,56 @@ def refresh_tokens(req: RefreshRequest, db: Session = Depends(get_db)) -> LoginR
     if role == "patient" and not user.patient_id:
         raise HTTPException(status_code=403, detail="Patient account is not linked")
     return _build_login_response(user, role)
+
+
+@router.post("/logout")
+def logout(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_optional_bearer),
+    db: Session = Depends(get_db),
+) -> dict[str, bool]:
+    """
+    Idempotent server-side logout for local-JWT users.
+    Atomically increments token_version so all existing local tokens for the user
+    across all sessions/devices stop working. External OIDC / invalid / missing tokens
+    return a clean no-op success.
+    """
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        return {"logged_out": True, "revoked": False}
+
+    raw_token = (credentials.credentials or "").strip()
+    if not raw_token:
+        return {"logged_out": True, "revoked": False}
+
+    effective_mode = "oidc" if settings.is_production else (settings.auth_mode or "hybrid").strip().lower()
+    alg = _token_alg(raw_token)
+    if effective_mode == "oidc" or (
+        effective_mode == "hybrid" and settings.oidc_configured and alg.startswith(("RS", "ES", "PS"))
+    ):
+        return {"logged_out": True, "revoked": False}
+
+    try:
+        user_id, token_ver = decode_access_token_claims(raw_token)
+    except Exception:
+        return {"logged_out": True, "revoked": False}
+
+    updated = (
+        db.query(User)
+        .filter(
+            User.id == user_id,
+            User.is_active.is_(True),
+            User.password_hash.isnot(None),
+            func.coalesce(User.token_version, 1) == token_ver,
+        )
+        .update(
+            {User.token_version: func.coalesce(User.token_version, 1) + 1},
+            synchronize_session=False,
+        )
+    )
+    if updated:
+        db.commit()
+        return {"logged_out": True, "revoked": True}
+    db.rollback()
+    return {"logged_out": True, "revoked": False}
 
 
 @router.patch("/profile", response_model=ProfileUpdateResponse)

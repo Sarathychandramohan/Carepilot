@@ -113,7 +113,14 @@ def test_alembic_upgrade_downgrade_roundtrip(monkeypatch):
 
         with eng.connect() as conn:
             ver = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            assert ver == "0005_doc_extract_and_webhooks"
+            assert ver == "0006_ensure_users_id_sequence"
+            col_default = conn.execute(
+                text(
+                    "SELECT column_default FROM information_schema.columns "
+                    "WHERE table_name='users' AND column_name='id'"
+                )
+            ).scalar()
+            assert col_default is not None and "nextval" in str(col_default)
 
         # 2. Downgrade 0003 -> 0001 (verifies reversible column/index drop)
         command.downgrade(cfg, "0001_consultations_baseline")

@@ -258,7 +258,14 @@ def _run_clinical_stages(
 
     # ── B3: Retrieval ─────────────────────────────────────────────────────────
     resolved_concepts = norm.get("resolved_concepts", [])
-    ehr_loinc = [c["loinc_code"] for c in resolved_concepts if c.get("loinc_code")]
+    ehr_loinc = list(dict.fromkeys(
+        c["loinc_code"]
+        if c.get("loinc_code")
+        else c["concept_id"].split("LOINC:", 1)[1]
+        for c in resolved_concepts
+        if c.get("loinc_code")
+        or (isinstance(c.get("concept_id"), str) and "LOINC:" in c["concept_id"])
+    ))
 
     if ablation_config == "no_ehr":
         ehr_chunks: list[EHRChunk] = []

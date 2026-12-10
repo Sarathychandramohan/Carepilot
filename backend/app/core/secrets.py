@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Mapping
 
 if TYPE_CHECKING:
     from backend.app.core.settings import Settings
@@ -112,6 +112,38 @@ def apply_runtime_secrets(cfg: "Settings" | None = None) -> dict[str, str]:
                 object.__setattr__(cfg, attr, val)
 
     return {"provider": provider, "loaded_keys": str(applied)}
+
+
+_LOCAL_APP_ENVS = frozenset({"local", "dev", "development", "test", "testing"})
+
+
+def _parse_web_concurrency(raw: str | None) -> int:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return 1
+    try:
+        workers = int(cleaned)
+        return workers if workers >= 1 else 1
+    except ValueError:
+        return 1
+
+
+def validate_redis_fail_closed(env: Mapping[str, str] | None = None) -> None:
+    """
+    Fail closed if REDIS_URL is unset while running multi-worker or in a non-local APP_ENV.
+    In-memory fallback splits rate limits and WebSocket tickets across workers.
+    """
+    source = os.environ if env is None else env
+    if (source.get("REDIS_URL") or "").strip():
+        return
+    app_env = (source.get("APP_ENV") or "development").strip().lower() or "development"
+    workers = _parse_web_concurrency(source.get("WEB_CONCURRENCY"))
+    if workers > 1 or app_env not in _LOCAL_APP_ENVS:
+        raise RuntimeError(
+            "REDIS_URL must be configured when WEB_CONCURRENCY > 1 or APP_ENV is non-local "
+            f"(found APP_ENV='{app_env}', WEB_CONCURRENCY={workers}); refusing to start with "
+            "per-process in-memory rate-limit/WebSocket fallback."
+        )
 
 
 def validate_production_security(cfg: "Settings") -> list[str]:

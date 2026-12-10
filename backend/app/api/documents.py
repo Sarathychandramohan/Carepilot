@@ -21,6 +21,7 @@ from backend.app.core.auth import Principal, authorize_patient, get_current_prin
 from backend.app.core.malware_scan import (
     MalwareDetectedError,
     MalwareScannerUnavailableError,
+    _validate_file_signature,
     scan_document_bytes,
 )
 from backend.app.core.object_storage import (
@@ -47,8 +48,21 @@ def _get_upload_root() -> Path:
         configured = PROJECT_ROOT / configured
     return configured.resolve()
 MAX_DOCUMENT_BYTES = 10 * 1024 * 1024  # 10 MB
-ALLOWED_EXTENSIONS = frozenset({".pdf", ".png", ".jpg", ".jpeg", ".txt", ".csv"})
+CANONICAL_MIME_BY_EXT: dict[str, str] = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".txt": "text/plain",
+    ".csv": "text/csv",
+}
+ALLOWED_EXTENSIONS = frozenset(CANONICAL_MIME_BY_EXT.keys())
 ALLOWED_CATEGORIES = frozenset({"lab_report", "prescription", "imaging", "insurance", "other"})
+
+
+def _canonical_mime_for_filename(filename: str) -> str:
+    ext = Path((filename or "").strip()).suffix.lower()
+    return CANONICAL_MIME_BY_EXT.get(ext, "application/octet-stream")
 
 
 class DocumentUploadRequest(BaseModel):
@@ -154,6 +168,8 @@ def upload_patient_document(
         raise HTTPException(status_code=413, detail="Document exceeds 10 MB limit")
 
     try:
+        # Always enforce extension/magic-byte agreement regardless of MALWARE_SCAN_MODE
+        _validate_file_signature(raw_bytes, ext)
         scan = scan_document_bytes(raw_bytes, ext)
     except MalwareDetectedError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
@@ -161,7 +177,8 @@ def upload_patient_document(
         raise HTTPException(status_code=503, detail=str(exc))
 
     doc_id = str(uuid.uuid4())
-    content_type = req.content_type.strip() or "application/octet-stream"
+    # Derive canonical MIME strictly from validated extension & signature; never store client MIME
+    content_type = _canonical_mime_for_filename(safe_name)
     stored = store_document_bytes(
         patient_id=patient_id,
         doc_id=doc_id,
@@ -253,10 +270,14 @@ def download_patient_document(
     if expected_hash and hashlib.sha256(data).hexdigest() != expected_hash:
         raise HTTPException(status_code=409, detail="Stored document failed SHA-256 integrity verification")
 
-    safe_filename = Path(row.filename).name.replace('"', "")
+    safe_filename = (
+        Path(row.filename).name.replace('"', "").replace("\r", "").replace("\n", "")
+        or "document"
+    )
+    canonical_mime = _canonical_mime_for_filename(safe_filename)
     return Response(
         content=data,
-        media_type=row.content_type,
+        media_type=canonical_mime,
         headers={
             "Content-Disposition": f'attachment; filename="{safe_filename}"',
             "X-Content-Type-Options": "nosniff",

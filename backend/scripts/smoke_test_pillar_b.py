@@ -14,7 +14,7 @@ import datetime
 import json
 import time
 
-from backend.app.db.session import SessionLocal
+from backend.app.db.session import EhrSessionLocal, SessionLocal
 from backend.app.db.models_v3 import Consultation, Patient
 from backend.app.pipeline.orchestrator import run_pipeline
 from backend.app.api.consult import (
@@ -33,22 +33,25 @@ def run_smoke_test():
     print("CAREPILOT AI — PILLAR B LIVE END-TO-END SMOKE TEST")
     print("=" * 70)
 
+    ehr_db = EhrSessionLocal()
     db = SessionLocal()
     try:
-        # Step 0: Identify test patient
-        patient = db.query(Patient).filter(Patient.id == "76b20010-c318-5754-8c85-983aa538522f").first()
+        # Step 0: Identify test patient from read-only EHR DB and extract plain ID
+        patient = ehr_db.query(Patient).filter(Patient.id == "76b20010-c318-5754-8c85-983aa538522f").first()
         if not patient:
-            patient = db.query(Patient).first()
-        print(f"[TEST 0] Test Patient: {patient.first_name} {patient.last_name} (ID: {patient.id})")
+            patient = ehr_db.query(Patient).first()
+        patient_id = str(patient.id)
+        print(f"[TEST 0] Test Patient: {patient.first_name} {patient.last_name} (ID: {patient_id})")
 
         # Step 1: Execute P1->P8 Pipeline (Full Arm)
         query_text_1 = "Can I take Ibuprofen if I was also prescribed Amoxicillin for acute bronchitis?"
         print(f"\n[TEST 1] Submitting consultation query: '{query_text_1}'")
         t0 = time.perf_counter()
         consult_1 = run_pipeline(
-            patient_id=patient.id,
+            patient_id=patient_id,
             query_text=query_text_1,
             db=db,
+            ehr_db=ehr_db,
             ablation_config="full",
             edit_memory=False,
             is_eval=False,
@@ -116,9 +119,10 @@ def run_smoke_test():
         print(f"\n[TEST 3] Submitting follow-up consultation with edit_memory=True: '{query_text_2}'")
         t0 = time.perf_counter()
         consult_2 = run_pipeline(
-            patient_id=patient.id,
+            patient_id=patient_id,
             query_text=query_text_2,
             db=db,
+            ehr_db=ehr_db,
             ablation_config="full",
             edit_memory=True,
             is_eval=False,
@@ -239,7 +243,7 @@ def run_smoke_test():
         print("[TEST 6] PATIENT-FACING READ ENDPOINT & IDOR PROTECTION")
         print("=" * 70)
         # Legitimate access by patient
-        pat_view = asyncio.run(get_patient_consultation(patient_id=patient.id, consultation_id=consult_1.id, db=db))
+        pat_view = asyncio.run(get_patient_consultation(patient_id=patient_id, consultation_id=consult_1.id, db=db))
         print(f" -> Legitimate Patient Access Status: {pat_view.thread_status}")
         print(f" -> Final Response Received by Patient: '{pat_view.final_response[:80]}...'")
         assert pat_view.thread_status == "delivered"
@@ -257,7 +261,7 @@ def run_smoke_test():
         assert idor_blocked, "IDOR vulnerability: consultation returned to mismatched patient ID (expected 403 Forbidden)!"
 
         # Draft masking check: unapproved consult_2 must mask draft from patient
-        unapp_view = asyncio.run(get_patient_consultation(patient_id=patient.id, consultation_id=consult_2.id, db=db))
+        unapp_view = asyncio.run(get_patient_consultation(patient_id=patient_id, consultation_id=consult_2.id, db=db))
         print(f" -> Unapproved Consultation Patient View Status: {unapp_view.thread_status}")
         print(f" -> Draft Withheld / None: {unapp_view.final_response is None}")
         print(f" -> Patient Message: '{unapp_view.message}'")
@@ -274,7 +278,7 @@ def run_smoke_test():
         eval_id = f"eval-{uuid.uuid4().hex[:8]}"
         eval_consult = Consultation(
             id=eval_id,
-            patient_id=patient.id,
+            patient_id=patient_id,
             query_text="Eval benchmark query",
             thread_status="awaiting_doctor",
             urgency_final="urgent",
@@ -309,6 +313,7 @@ def run_smoke_test():
 
     finally:
         db.close()
+        ehr_db.close()
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.app.db.session import SessionLocal
+from backend.app.db.session import EhrSessionLocal
 
 OUTPUT_DIR = PROJECT_ROOT / "data" / "annotation"
 OUTPUT_FILE = OUTPUT_DIR / "context_packs.jsonl"
@@ -295,7 +295,7 @@ def export_context_packs(
     shortlist = sorted(shortlist, key=lambda x: x["patient_id"])
     total_patients = len(shortlist)
 
-    db = SessionLocal()
+    db = EhrSessionLocal()
     today = date.today()
     packs = []
     total_excluded_plausibility = 0

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import secrets
 import threading
 import time
@@ -26,6 +27,7 @@ router = APIRouter(tags=["Realtime"])
 _WS_TICKET_TTL_SECONDS = 30
 _LOCAL_TICKET_LOCK = threading.Lock()
 _LOCAL_WS_TICKETS: dict[str, tuple[int, float]] = {}
+logger = logging.getLogger(__name__)
 
 
 def _issue_ws_ticket(user_id: int) -> str:
@@ -40,6 +42,7 @@ def _issue_ws_ticket(user_id: int) -> str:
             return ticket
         except Exception:
             pass
+    logger.warning("WS ticket storage using in-memory per-process fallback (REDIS_URL unavailable/unset)")
     now = time.monotonic()
     with _LOCAL_TICKET_LOCK:
         # Prune expired tickets
@@ -66,6 +69,7 @@ def _consume_ws_ticket(ticket: str) -> bool:
         except Exception:
             uid = None
     if uid is None:
+        logger.warning("WS ticket consume checking in-memory per-process fallback (REDIS_URL unavailable/unset)")
         now = time.monotonic()
         with _LOCAL_TICKET_LOCK:
             entry = _LOCAL_WS_TICKETS.pop(ticket, None)

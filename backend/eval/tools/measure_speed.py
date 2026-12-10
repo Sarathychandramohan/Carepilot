@@ -10,14 +10,15 @@ Measures real LLM draft generation speed across 3 real queries:
 import time
 import subprocess
 import json
-from backend.app.db.session import SessionLocal
+from backend.app.db.session import EhrSessionLocal, SessionLocal
 from backend.eval.query_sets import load_query_split
 from backend.app.pipeline.orchestrator import run_pipeline
 
 def main():
+    ehr_db = EhrSessionLocal()
     session = SessionLocal()
     try:
-        queries = load_query_split("gold-synthetic", db=session, subset_n=3)
+        queries = load_query_split("gold-synthetic", db=ehr_db, subset_n=3)
         print("=" * 80)
         print(f"MEASURING REAL SPEED: 3 REAL DRAFTS ON LOCAL LLM (qwen3:8b)")
         print("=" * 80)
@@ -33,6 +34,7 @@ def main():
                 patient_id=q.patient_id,
                 query_text=q.query_text,
                 db=session,
+                ehr_db=ehr_db,
                 ablation_config="full",
                 is_eval=True,
             )
@@ -68,6 +70,7 @@ def main():
 
     finally:
         session.close()
+        ehr_db.close()
 
 if __name__ == "__main__":
     main()
